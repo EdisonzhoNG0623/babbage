@@ -32,6 +32,7 @@ Windows 可直接用 Python 运行检查器。下方安装脚本依赖 Bash 和 
 ```bash
 git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
 ~/.agents/babbage/scripts/install.sh
+python3 -m pip install 'pydantic>=2.0'
 ```
 
 调用任一技能前，调用方须确认能读取对应的 SKILL.md。入口缺失或不可读时立即停步并报告，
@@ -44,8 +45,8 @@ git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
    顺便检查仓库根文档和门禁命令，也可按项目配置自定义专属轨。
 2. **把需求拆成小工单**：用你最顺手的方式把需求聊清后，运行 `/babbage-tickets`，拆出一张张带依赖顺序的
    GitHub Issue。
-3. **启动塔台干活**：唤起 `/babbage`，说 `盘点` 看现在能做什么，说 `发车` 开始并发推进，说 `只出 PR 别合`
-   或 `叫停` 随时刹住。
+3. **执行工单**：唤起 `/babbage`，指定工单、Worker 和 Verifier。门禁验证提交和审查结果后会给出 HTML 卡片，
+   由你核对 SHA 并决定是否合并。
 4. **按需大扫除和复盘**：存量废代码多了跑一次 `/babbage-cleanup`，用一阵子后跑 `/babbage-retro` 看看哪个模型掉链子、
    顺手调优配模。
 

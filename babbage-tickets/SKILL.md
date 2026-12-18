@@ -26,7 +26,7 @@ first (ask on other trackers); ask only for missing delivery facts or decisions.
 
 Give every Ticket one Track and one outcome delivered by one PR: a feature, a fix, or one uniform mechanical
 migration. Follow declared Track prefixes; else pick a built-in Track, prefix and Track label under
-[Tracks](../babbage/SKILL.md#1-tracks). Draft a Custom Track only once its declaration has a valid slug there.
+[Tracks](../babbage/workflow.md#1-tracks). Draft a Custom Track after its declaration has a valid slug.
 
 - Split when the user could accept one outcome and defer another; keep an outcome's code, tests and docs together.
 - Give a cross-Track outcome one Ticket per Track. Target ≤ 350 handwritten lines and split larger work into verifiable

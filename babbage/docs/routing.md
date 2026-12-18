@@ -19,7 +19,7 @@
 
 ### Code Slot Lookup
 
-Match the Ticket title prefix to a slot in the effective routing table under [Tracks](../SKILL.md#1-tracks)
+Match the Ticket title prefix to a slot in the effective routing table under [Tracks](../workflow.md#1-tracks)
 (English built-in prefixes are case-insensitive).
 
 | Built-in Track prefix | Slot |

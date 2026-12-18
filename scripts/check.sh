@@ -6,6 +6,7 @@ ROOT="$(git -C "$SCRIPT_ROOT" rev-parse --show-toplevel 2>/dev/null || printf '%
 
 export PYTHONDONTWRITEBYTECODE=1
 python3 "$ROOT/scripts/test_runtime.py"
+python3 -m pytest -q "$ROOT/tests/test_ctl.py"
 
 python3 - "$ROOT" <<'PY'
 from __future__ import annotations
@@ -1018,9 +1019,10 @@ with tempfile.TemporaryDirectory() as td:
     for name in SKILL_NAMES: (skills_dir / name).symlink_to(root / name)
     main_dir = str(skills_dir / console_root.name)
     for name in SKILL_NAMES:
-        def_m = SKILL_DIR_DEF_RE.search((skills_dir / name / "SKILL.md").read_text(encoding="utf-8").split("\n## ", 1)[0])
+        entry = "workflow.md" if name == "babbage" else "SKILL.md"
+        def_m = SKILL_DIR_DEF_RE.search((skills_dir / name / entry).read_text(encoding="utf-8").split("\n## ", 1)[0])
         if not def_m or os.path.normpath(os.path.join(skills_dir, name, def_m[1] or ".")) != main_dir:
-            errors.append(f"{name}/SKILL.md: must define <skill-dir> as the main skill directory before section 1")
+            errors.append(f"{name}/{entry}: must define <skill-dir> as the main skill directory before section 1")
     for name, role in (("babbage-cleanup", "sweeper-scan.md"), ("babbage-retro", "explorer.md")):
         skill_md, instr = skills_dir / name / "SKILL.md", f"Role instruction: Read {SKILL_DIR_PLACEHOLDER}docs/roles/{role} first."
         if instr not in skill_md.read_text(encoding="utf-8"):
@@ -1310,26 +1312,26 @@ for req_doc in (
 ):
     if not (root / req_doc).is_file(): errors.append(f"missing {req_doc}")
 for req_link, target in (
-    ("babbage/docs/routing.md", "routing-guide.md"), ("babbage/SKILL.md", "docs/dispatch-reference.md"),
-    ("babbage/SKILL.md", "docs/pr-closeout.md"), ("babbage/docs/pr-ops.md", "pr-ops-branches-recovery.md"),
+    ("babbage/docs/routing.md", "routing-guide.md"), ("babbage/workflow.md", "docs/dispatch-reference.md"),
+    ("babbage/workflow.md", "docs/pr-closeout.md"), ("babbage/docs/pr-ops.md", "pr-ops-branches-recovery.md"),
     ("babbage/docs/pr-closeout.md", "pr-closeout-exceptions.md"), ("babbage-retro/SKILL.md", "../babbage/docs/retro-reference.md"),
     ("babbage-tickets/SKILL.md", "../babbage/docs/tickets-reference.md"), ("babbage-setup/SKILL.md", "root-doc-check.md"),
 ):
     if target not in all_md.get(req_link, ""): errors.append(f"{req_link}: missing reference to {target}")
 
-TRACKS_LINK = "../babbage/SKILL.md#1-tracks"
+TRACKS_LINK = "../babbage/workflow.md#1-tracks"
 BUILTIN_TRACK_LABEL_RE = re.compile(r"(?i)(?<![A-Za-z0-9_-])track:(?:backend|frontend|visual)(?![A-Za-z0-9_-])")
-console_skill_text, routing_text = all_md["babbage/SKILL.md"], all_md["babbage/docs/routing.md"]
+console_skill_text, routing_text = all_md["babbage/workflow.md"], all_md["babbage/docs/routing.md"]
 tracks_m = re.search(_s(r"## 1\. Tracks"), console_skill_text)
 if not tracks_m or len({m[0].lower() for m in BUILTIN_TRACK_LABEL_RE.finditer(tracks_m[0])}) < 3:
-    errors.append("babbage/SKILL.md: section `## 1. Tracks` must map all three built-in Track labels")
-TRACK_LABEL_DOCS = {f"{n}/SKILL.md" for n in SKILL_NAMES} | {"babbage-setup/root-doc-check.md"}
+    errors.append("babbage/workflow.md: section `## 1. Tracks` must map all three built-in Track labels")
+TRACK_LABEL_DOCS = {f"{n}/SKILL.md" for n in SKILL_NAMES} | {"babbage-setup/root-doc-check.md", "babbage/workflow.md"}
 for rel in md_files:
     if rel not in TRACK_LABEL_DOCS and not rel.startswith("babbage/docs/"): continue
     txt = all_md[rel]
     for m in BUILTIN_TRACK_LABEL_RE.finditer(txt):
-        if rel != "babbage/SKILL.md" or not tracks_m or not tracks_m.start() <= m.start() < tracks_m.end():
-            errors.append(f"{rel}:{txt.count(chr(10), 0, m.start()) + 1}: built-in Track label `{m[0]}` belongs only in babbage/SKILL.md section 1")
+        if rel != "babbage/workflow.md" or not tracks_m or not tracks_m.start() <= m.start() < tracks_m.end():
+            errors.append(f"{rel}:{txt.count(chr(10), 0, m.start()) + 1}: built-in Track label `{m[0]}` belongs only in babbage/workflow.md section 1")
 for rel in ("babbage-tickets/SKILL.md", "babbage-setup/root-doc-check.md"):
     if TRACKS_LINK not in all_md.get(rel, ""): errors.append(f"{rel}: missing link to the Track label mapping ({TRACKS_LINK})")
 
@@ -1337,12 +1339,12 @@ BUILTIN_TRACKS = (("Backend", "【后端】"), ("Frontend", "【前端】"), ("V
 TRACKS_SEC_RE, LOOKUP_SEC_RE = _s(r"## 1\. Tracks"), _s(r"### Code Slot Lookup", r"^#{1,3} |\Z")
 def check_builtin_track_prefixes(skill_text: str, routing_text: str) -> list[str]:
     errs: list[str] = []
-    if not (ts := re.search(TRACKS_SEC_RE, skill_text)): errs.append("babbage/SKILL.md: missing section `## 1. Tracks`")
+    if not (ts := re.search(TRACKS_SEC_RE, skill_text)): errs.append("babbage/workflow.md: missing section `## 1. Tracks`")
     else:
         items = [" ".join(b.split()) for b in re.split(r"\n(?=- )", ts[0])]
         for name, zh in BUILTIN_TRACKS:
             lbl, slot = f"track:{name.lower()}", f"Code: {name}"
-            errs.extend(f"babbage/SKILL.md: `## 1. Tracks` missing built-in mapping `{p}` -> `{lbl}` / `{slot}`" for p in (f"[{name}]", zh) if not any(f"`{p}`" in it and f"`{lbl}`" in it and f"`{slot}`" in it for it in items))
+            errs.extend(f"babbage/workflow.md: `## 1. Tracks` missing built-in mapping `{p}` -> `{lbl}` / `{slot}`" for p in (f"[{name}]", zh) if not any(f"`{p}`" in it and f"`{lbl}`" in it and f"`{slot}`" in it for it in items))
     if not (ls := re.search(LOOKUP_SEC_RE, routing_text)): errs.append("babbage/docs/routing.md: missing section `### Code Slot Lookup`")
     else:
         rows = [c for _, c in routing_table_rows(ls[0]) if len(c) == 2 and not is_table_separator(c)]
@@ -1354,7 +1356,7 @@ errors.extend(check_builtin_track_prefixes(console_skill_text, routing_text))
 for name, zh in BUILTIN_TRACKS:
     for pfx in (f"[{name}]", zh):
         if not check_builtin_track_prefixes(_strip_from_section(console_skill_text, TRACKS_SEC_RE, f"`{pfx}`"), routing_text):
-            errors.append(f"built-in prefix self-check missed removal of `{pfx}` from babbage/SKILL.md")
+            errors.append(f"built-in prefix self-check missed removal of `{pfx}` from babbage/workflow.md")
         if not check_builtin_track_prefixes(console_skill_text, _strip_from_section(routing_text, LOOKUP_SEC_RE, f"`{pfx}`")):
             errors.append(f"built-in prefix self-check missed removal of `{pfx}` from babbage/docs/routing.md")
 
@@ -1362,10 +1364,10 @@ for section in re.split(r"(?m)^(?=## )", console_skill_text):
     in_ho = re.match(r"(?i)## .*hand\s*over", section)
     for sent in re.split(r"(?<=[.!?])\s+", " ".join(section.split())):
         if (in_ho or re.search(r"(?i)hand\s*over", sent)) and re.search(r"(?i)supersed|overrid|replac|precedence|instead of", sent):
-            errors.append(f"babbage/SKILL.md: overrides Tower Handover instead of linking to it: {sent[:100]}")
+            errors.append(f"babbage/workflow.md: overrides Tower Handover instead of linking to it: {sent[:100]}")
 
 THREAD_TITLE_SITES = (
-    ("babbage/SKILL.md", "for Tower's direct subagents"), ("babbage/docs/dispatch-reference.md", "Pass `modelSelection`"),
+    ("babbage/workflow.md", "for Tower's direct subagents"), ("babbage/docs/dispatch-reference.md", "Pass `modelSelection`"),
     ("babbage/docs/roles/coder.md", "Use local `delegate_task` calls"), ("babbage/docs/roles/common-discipline.md", "Subagents started with `delegate_task`"),
     ("babbage/docs/handover.md", "Use local `t3_thread_launch`"), ("babbage/docs/pr-takeover.md", "use local `delegate_task`"),
     ("babbage/docs/pr-ops-branches-recovery.md", "Reuse the existing `Deep Exploration` slot"), ("babbage/docs/pr-ops-branches-recovery.md", "Run the final closeout gate"),
@@ -1426,7 +1428,7 @@ if "babbage/docs/ticket-template.md" in all_md:
         errors.extend(f"babbage/docs/ticket-template.md: '{var}' template must not include '{f}'" for f in forbs if f in blk)
         errors.extend(f"babbage/docs/ticket-template.md: '## {var}' missing documented field '{d}'" for d in doc_reqs if d not in body)
 for rel, reqs in (
-    ("babbage/SKILL.md", ("<skill-dir>/scripts/check-brief.py", "pre-dispatch-brief-check", "stop on failure", "verbatim")),
+    ("babbage/workflow.md", ("<skill-dir>/scripts/check-brief.py", "pre-dispatch-brief-check", "stop on failure", "verbatim")),
     ("babbage-cleanup/SKILL.md", ("<skill-dir>/scripts/check-brief.py", "pre-dispatch-brief-check", "stop on failure", "verbatim")),
     ("babbage/docs/dispatch-reference.md", ("## Pre-Dispatch Brief Check", "<skill-dir>/scripts/check-brief.py", "do not dispatch", "exact passing text verbatim")),
 ):
@@ -1526,7 +1528,7 @@ def check_train_compat(docs: dict[str, str]) -> list[str]:
 train_docs = {**root_doc_files, **{r: all_md[r] for r in ("GLOSSARY.md", "README.md", "README.en.md") if r in all_md}, **{f"{s}/agents/openai.yaml": (root / f"{s}/agents/openai.yaml").read_text(encoding="utf-8") for s in SKILL_NAMES if (root / f"{s}/agents/openai.yaml").is_file()}}
 errors.extend(check_train_terminology(train_docs)); errors.extend(check_train_compat(train_docs))
 check_muts(check_train_terminology, train_docs, "train terminology", (
-    ("stray Code Car", {**train_docs, "babbage/SKILL.md": train_docs["babbage/SKILL.md"] + "\nDispatch Code Car.\n"}),
+    ("stray Code Car", {**train_docs, "babbage/workflow.md": train_docs["babbage/workflow.md"] + "\nDispatch Code Car.\n"}),
     ("stray Visual Car in role", {**train_docs, "babbage/docs/roles/coder.md": train_docs["babbage/docs/roles/coder.md"] + "\nVisual Car.\n"}),
     ("stray Cars in openai.yaml", {**train_docs, "babbage/agents/openai.yaml": 'short_description: "dispatch Cars"\n'}),
     ("standalone 视觉车 in glossary", {**train_docs, "GLOSSARY.md": train_docs["GLOSSARY.md"] + "\n**视觉车** (`Visual Train`):\n"}),
@@ -1547,7 +1549,7 @@ for label, rel, sec_re, tok in (
 
 # Unified runtime root-doc entry points.
 ROOT_DOC_SEC_CHECKS = (
-    ("babbage/SKILL.md", r"(?ms)\*\*Cold start\.\*\*.*?(?=^## |\Z)", (r"Open references when their branch applies", r"\(docs/handover\.md#4-incoming-tower\)", r"new batch[^.]*\(docs/dispatch-reference\.md#local-skill-baseline\)", r"`AGENTS\.md`", r"`CONTRIBUTING\.md`", r"\(docs/dispatch-reference\.md#preflight-edge-cases\)", ), (r"(?i)\ball three\b", ), ),
+    ("babbage/workflow.md", r"(?ms)\*\*Cold start\.\*\*.*?(?=^## |\Z)", (r"Open references when their branch applies", r"\(docs/handover\.md#4-incoming-tower\)", r"new batch[^.]*\(docs/dispatch-reference\.md#local-skill-baseline\)", r"`AGENTS\.md`", r"`CONTRIBUTING\.md`", r"\(docs/dispatch-reference\.md#preflight-edge-cases\)", ), (r"(?i)\ball three\b", ), ),
     ("babbage/docs/dispatch-reference.md", _s(r"## Preflight Edge Cases"), (r"`AGENTS\.md`", r"`CONTRIBUTING\.md`", r"`120000`", r"(?i)relative symlink", r"(?i)\bstop\b[^.]*structural errors", r"(?i)skip rereading `AGENTS\.md`[^.]*resolved target[^.]*blob SHA", r"`docs/agents/issue-tracker\.md`.*?\bstop\b", ), (), ),
     ("babbage/docs/routing.md", _s(r"## 1\. Lookup Priority and Cold Start"), (r"`AGENTS\.md`", r"`CONTRIBUTING\.md`", r"`docs/agents/babbage-routing\.md`", r"origin <default-branch>", r"\(dispatch-reference\.md#preflight-edge-cases\)"), (), ),
     ("babbage/docs/roles/coder.md", _s(r"## Boundaries"), (r"`AGENTS\.md`", r"`CONTRIBUTING\.md`", r"\(\.\./dispatch-reference\.md#preflight-edge-cases\)", r"`<skill-dir>`", r"adjacent code in the same module"), (), ),
@@ -1568,7 +1570,7 @@ def check_root_doc_contract(docs: dict[str, str]) -> list[str]:
     return errs + check_specs(docs, ROOT_DOC_SEC_CHECKS, "root-doc")
 errors.extend(check_root_doc_contract(root_doc_files))
 check_muts(check_root_doc_contract, root_doc_files, "root-doc contract", (
-    ("CLAUDE.md in babbage/SKILL.md", {**root_doc_files, "babbage/SKILL.md": root_doc_files["babbage/SKILL.md"] + "\nRead `CLAUDE.md`.\n"}, "must not reference CLAUDE.md"),
+    ("CLAUDE.md in babbage/workflow.md", {**root_doc_files, "babbage/workflow.md": root_doc_files["babbage/workflow.md"] + "\nRead `CLAUDE.md`.\n"}, "must not reference CLAUDE.md"),
     ("CLAUDE.md in coder.md", {**root_doc_files, "babbage/docs/roles/coder.md": root_doc_files["babbage/docs/roles/coder.md"] + "\nRead `CLAUDE.md`.\n"}, "must not reference CLAUDE.md"),
     ("this skill in coder.md", {**root_doc_files, "babbage/docs/roles/coder.md": root_doc_files["babbage/docs/roles/coder.md"] + "\nRead this skill.\n"}, "ambiguous `this skill`"),
     ("missing stop on broken symlink", {**root_doc_files, "babbage/docs/dispatch-reference.md": "## Preflight Edge Cases\nRead `AGENTS.md` and `CONTRIBUTING.md` (`120000` relative symlink). Report structural errors. Skip rereading `AGENTS.md` when resolved target blob SHA matches. Follow `docs/agents/issue-tracker.md` and stop.\n"}, "structural errors"),
@@ -1604,7 +1606,7 @@ HARNESS_OVERRIDE_CHECKS = (
     ("babbage/docs/roles/coder.md", _s(r"### 4\. Collect Evidence, Push and Open a PR", r"^### |\Z"), (r"commit statuses once for `head SHA`", r"\bsettle\b"), ),
     ("babbage/docs/pr-ops.md", _s(r"## 3\. Remote CI and Recovery"), (r"`watch_pull_request`", r"`unwatch_pull_request`", r"`delete_scheduled_task`"), ),
     ("babbage/docs/routing.md", _s(r"## 2\. Local Execution and Availability"), (r"Omit `environmentId`", r"(?i)generation[^.]*`orchestrator_capabilities`[^.]*cache", r"(?i)recheck only when[^.]*new role or model[^.]*dispatch error", ), ),
-    ("babbage/SKILL.md", _s(r"## 4\. Train Closeout and Release"), (r"Tower owns CI waits and wait cleanup", ), ),
+    ("babbage/workflow.md", _s(r"## 4\. Train Closeout and Release"), (r"Tower owns CI waits and wait cleanup", ), ),
 )
 def check_harness_boundary_contract(docs: dict[str, str]) -> list[str]:
     errs = [f"{rel}: duplicates T3 Code harness rule `{m[0]}`" for rel, text in sorted(docs.items()) if (m := HARNESS_DUP_RE.search(" ".join(text.split())))]
@@ -1623,7 +1625,7 @@ if check_harness_boundary_contract({
     errors.append("harness-boundary contract self-check rejected two-sentence manage_task bullet")
 check_muts(check_harness_boundary_contract, root_doc_files, "harness-boundary contract", (
     ("dup gh --watch", {**root_doc_files, "babbage/docs/pr-ops.md": root_doc_files["babbage/docs/pr-ops.md"] + "\nNo gh --watch.\n"}, "duplicates T3 Code harness rule"),
-    ("dup omit threadId across lines", {**root_doc_files, "babbage/SKILL.md": root_doc_files["babbage/SKILL.md"] + "\nCall tool (omit\n`threadId`).\n"}, "duplicates T3 Code harness rule"),
+    ("dup omit threadId across lines", {**root_doc_files, "babbage/workflow.md": root_doc_files["babbage/workflow.md"] + "\nCall tool (omit\n`threadId`).\n"}, "duplicates T3 Code harness rule"),
     ("unscoped manage_task", {**root_doc_files, "babbage/docs/roles/common-discipline.md": "## All Trains and Subagents\n- Follow `task-*` with `manage_task`.\n- Pass a `title` to `delegate_task`.\n## Top-Level Trains\n- Send with `t3_thread_send` (`mode: \"queue\"`) and `t3_thread_organize` (`action: \"settle\"`).\n"}, "harness-override contract missing"),
     ("missing coder watch ban", {**root_doc_files, "babbage/docs/roles/coder.md": "## Boundaries\n6. Tower owns remote CI.\n### 4. Collect Evidence, Push and Open a PR\nRead commit statuses once for `head SHA` and settle.\n"}, "watch_pull_request"),
     ("missing generation capabilities cache", {**root_doc_files, "babbage/docs/routing.md": "## 2. Local Execution and Availability\nOmit `environmentId`. Call `orchestrator_capabilities` once per wave.\n"}, "orchestrator_capabilities"),
@@ -1632,7 +1634,7 @@ check_muts(check_harness_boundary_contract, root_doc_files, "harness-boundary co
 # Tower cold-start & inventory overhead guards.
 COLD_START_SEC_CHECKS = (
     ("babbage/docs/dispatch-reference.md", _s(r"## HTML Card Rendering"), (r"(?i)temporary `\.html` file[^.]*outside[^.]*worktree", r"`path`[^.]*`html_preview`[^.]*`html_render`", r"(?i)instead of[^.]*inlin(?:e|ing)[^.]*`html`", r"(?i)local edits?[^.]*`\.html` file[^.]*`html_preview`[^.]*`html_render`", ), (), ),
-    ("babbage/SKILL.md", _s(r"## 5\. Reporting"), (r"`html_preview`[^.]*`html_render`[^.]*`path`", r"\(docs/dispatch-reference\.md#html-card-rendering\)", ), (r"(?i)outside[^.]*worktree|temporary `\.html`|mktemp", ), ),
+    ("babbage/workflow.md", _s(r"## 5\. Reporting"), (r"`html_preview`[^.]*`html_render`[^.]*`path`", r"\(docs/dispatch-reference\.md#html-card-rendering\)", ), (r"(?i)outside[^.]*worktree|temporary `\.html`|mktemp", ), ),
     ("babbage-cleanup/SKILL.md", _s(r"## 3\. Verify, Present, and Recompute the Selected Subset"), (r"`html_preview`[^.]*`html_render`[^.]*`path`", r"\(\.\./babbage/docs/dispatch-reference\.md#html-card-rendering\)", ), (r"(?i)outside[^.]*worktree|temporary `\.html`|mktemp", ), ),
     ("babbage/docs/dispatch-reference.md", _s(r"## Thread Identity Self-Check"), (r"`t3_thread_list`\s*\(`limit: 1`\)", r"`t3_thread_read`\s*\(`threadId: currentThreadId`,\s*`limit: 1`\)", ), (), ),
     ("babbage/docs/routing.md", _s(r"## 2\. Local Execution and Availability"), (r"(?i)only[^.]*first actual Train[^.]*direct subagent[^.]*`orchestrator_capabilities`[^.]*cache[^.]*generation", r"(?i)skip[^.]*read-only inventory[^)]*`盘点`[^)]*`list candidates`", r"(?i)local-table and repo-override freshness", r"(?i)truncated[^.]*filter[^.]*routed instances[^.]*models[^.]*instead of reading[^.]*raw JSON", ), (r"(?i)first actual Train dispatch in each wave", ), ),
@@ -1643,7 +1645,7 @@ COLD_START_SEC_CHECKS = (
 )
 cold_start_ok_fixture = {
     "babbage/docs/dispatch-reference.md": ("## Thread Identity Self-Check\n" "- Call `t3_thread_list` (`limit: 1`).\n" "- Fall back to `t3_thread_read` (`threadId: currentThreadId`, `limit: 1`).\n" "## HTML Card Rendering\n" "- Write to a temporary `.html` file outside the worktree and pass `path` to `html_preview` and `html_render` instead of inlining `html`.\n" "- Apply local edit to that `.html` file before rerunning `html_preview` and `html_render`.\n"),
-    "babbage/SKILL.md": ("## 5. Reporting\n" "Use `html_preview` then `html_render` via `path` per [HTML](docs/dispatch-reference.md#html-card-rendering).\n"),
+    "babbage/workflow.md": ("## 5. Reporting\n" "Use `html_preview` then `html_render` via `path` per [HTML](docs/dispatch-reference.md#html-card-rendering).\n"),
     "babbage-cleanup/SKILL.md": ("## 3. Verify, Present, and Recompute the Selected Subset\n" "Use `html_preview` then `html_render` via `path` per [HTML](../babbage/docs/dispatch-reference.md#html-card-rendering).\n"),
     "babbage/docs/routing.md": ("## 2. Local Execution and Availability\n" "Only before this generation's first actual Train or direct subagent dispatch, call `orchestrator_capabilities` and cache it for this generation (skip during read-only inventory `盘点` / `list candidates`, keeping local-table and repo-override freshness). " "When truncated, filter routed instances and models instead of reading raw JSON.\n" "## 3. Table Header and Dynamic Effort\n" "Use the effort ladder for routine dispatch; read [Effort Notation](routing-guide.md#effort-notation) only on ambiguity.\n" "## 4. Model Family Diversity and Review Fallback\n" "For routine dispatch use the `Model Family` column directly; skip `routing-guide.md` unless an override requires it " "([Routing Guide](routing-guide.md#1-model-family-diversity-and-review-mode)).\n"),
     "babbage/docs/roles/coder.md": ("# Coder Role\n" "Read [Common Discipline](common-discipline.md) first (stage-gate other docs per Boundary 2).\n" "- Stage docs: [Outbound Check](../outbound.md) before commit or push; [PR Operations](../pr-ops.md) at Step 4.\n" "## Boundaries\n" "2. Read Brief `Required Reads`, allowed files, and adjacent code. Read `<skill-dir>` docs only when entering the step linking them. " "For source/test files over 200 lines or 16 KB, search line numbers first and read bounded line ranges; never dump or concatenate whole files.\n"),
@@ -1651,8 +1653,8 @@ cold_start_ok_fixture = {
 run_contract("cold-start overhead", root_doc_files, COLD_START_SEC_CHECKS, (
     ("missing html path rule", "babbage/docs/dispatch-reference.md", "`path`", "`html`", "cold-start overhead contract missing"),
     ("missing html local edit rule", "babbage/docs/dispatch-reference.md", "- Apply local edit to that `.html` file before rerunning `html_preview` and `html_render`.\n", "", "local edits?"),
-    ("missing babbage reporting pointer", {**cold_start_ok_fixture, "babbage/SKILL.md": "## 5. Reporting\nUse `html_preview` then `html_render` by `path`.\n"}, "html-card-rendering"),
-    ("dup html temp rule in babbage/SKILL.md", {**cold_start_ok_fixture, "babbage/SKILL.md": "## 5. Reporting\nWrite a temporary `.html` file and use `html_preview` then `html_render` by `path` per [HTML](docs/dispatch-reference.md#html-card-rendering).\n"}, "must not match"),
+    ("missing babbage reporting pointer", {**cold_start_ok_fixture, "babbage/workflow.md": "## 5. Reporting\nUse `html_preview` then `html_render` by `path`.\n"}, "html-card-rendering"),
+    ("dup html temp rule in babbage/workflow.md", {**cold_start_ok_fixture, "babbage/workflow.md": "## 5. Reporting\nWrite a temporary `.html` file and use `html_preview` then `html_render` by `path` per [HTML](docs/dispatch-reference.md#html-card-rendering).\n"}, "must not match"),
     ("missing cleanup card pointer", {**cold_start_ok_fixture, "babbage-cleanup/SKILL.md": "## 3. Verify, Present, and Recompute the Selected Subset\nUse `html_preview` then `html_render` by `path`.\n"}, "html-card-rendering"),
     ("dup html temp rule in babbage-cleanup/SKILL.md", {**cold_start_ok_fixture, "babbage-cleanup/SKILL.md": "## 3. Verify, Present, and Recompute the Selected Subset\nWrite outside the worktree and use `html_preview` then `html_render` by `path` per [HTML](../babbage/docs/dispatch-reference.md#html-card-rendering).\n"}, "must not match"),
     ("missing thread list limit 1", "babbage/docs/dispatch-reference.md", "`t3_thread_list` (`limit: 1`)", "`t3_thread_list`", "t3_thread_list"),
@@ -1685,25 +1687,25 @@ for label, rel, old in (
 
 _HTML_SENT = r"(?:[^.]|\.(?!\s|$))*"
 HTML_CARD_SCOPE_CHECKS = (
-    ("babbage/SKILL.md", _s(r"## 5\. Reporting"), (rf"(?i)`html_preview`{_HTML_SENT}`html_render`{_HTML_SENT}`path`{_HTML_SENT}only at human decision points{_HTML_SENT}explicit request", rf"(?i)plain text{_HTML_SENT}routine In-Flight Board{_HTML_SENT}monitoring rounds", ), (r"(?i)for candidate lists,\s*closeouts,\s*the In-Flight Board", rf"(?i)by default only{_HTML_SENT}(?:`board`|In-Flight Board)", ), ),
+    ("babbage/workflow.md", _s(r"## 5\. Reporting"), (rf"(?i)`html_preview`{_HTML_SENT}`html_render`{_HTML_SENT}`path`{_HTML_SENT}only at human decision points{_HTML_SENT}explicit request", rf"(?i)plain text{_HTML_SENT}routine In-Flight Board{_HTML_SENT}monitoring rounds", ), (r"(?i)for candidate lists,\s*closeouts,\s*the In-Flight Board", rf"(?i)by default only{_HTML_SENT}(?:`board`|In-Flight Board)", ), ),
     ("babbage/docs/dispatch-reference.md", _s(r"## HTML Card Rendering"), (rf"(?i)HTML cards by default only at human decision points{_HTML_SENT}`candidates`{_HTML_SENT}`visual`{_HTML_SENT}`closeout`{_HTML_SENT}human{_HTML_SENT}`cleanup`{_HTML_SENT}`retro`", rf"(?i)do not render HTML cards by default for routine `In-Flight Board`{_HTML_SENT}monitoring rounds{_HTML_SENT}plain text", rf"(?i)render{_HTML_SENT}`board`{_HTML_SENT}`closeout`{_HTML_SENT}structure/dependency diagrams{_HTML_SENT}user explicitly asks", ), (rf"(?i)by default only{_HTML_SENT}(?:`board`|In-Flight Board)", ), ),
 )
 check_html_card_scope_contract = lambda docs: check_specs(docs, HTML_CARD_SCOPE_CHECKS, "html-card-scope")
 errors.extend(check_html_card_scope_contract(root_doc_files))
 html_card_scope_ok_fixture = {
-    "babbage/SKILL.md": ("## 5. Reporting\n" "Use `html_preview` then `html_render` by `path` only at human decision points or on explicit request " "(including for the In-Flight Board) per [HTML Card Rendering](docs/dispatch-reference.md#html-card-rendering); " "use plain text for routine In-Flight Board updates and monitoring rounds.\n"),
+    "babbage/workflow.md": ("## 5. Reporting\n" "Use `html_preview` then `html_render` by `path` only at human decision points or on explicit request " "(including for the In-Flight Board) per [HTML Card Rendering](docs/dispatch-reference.md#html-card-rendering); " "use plain text for routine In-Flight Board updates and monitoring rounds.\n"),
     "babbage/docs/dispatch-reference.md": ("## HTML Card Rendering\n" "- Render HTML cards by default only at human decision points: `candidates`, `visual`, `closeout` when human " "sign-off is required, `cleanup`, and `retro`.\n" "- Do not render HTML cards by default for routine `In-Flight Board` updates or scheduled monitoring rounds; " "report them in plain text.\n" "- Still render `board`, `closeout`, or structure/dependency diagrams when the user explicitly asks.\n"),
 }
 if check_html_card_scope_contract(html_card_scope_ok_fixture):
     errors.append(f"html-card-scope fixture unexpectedly failed: {check_html_card_scope_contract(html_card_scope_ok_fixture)}")
-if check_html_card_scope_contract({**html_card_scope_ok_fixture, "babbage/SKILL.md": html_card_scope_ok_fixture["babbage/SKILL.md"] + "Use `html_render` for dependency diagrams only on explicit request and use plain text for the In-Flight Board on every update.\n"}):
+if check_html_card_scope_contract({**html_card_scope_ok_fixture, "babbage/workflow.md": html_card_scope_ok_fixture["babbage/workflow.md"] + "Use `html_render` for dependency diagrams only on explicit request and use plain text for the In-Flight Board on every update.\n"}):
     errors.append("html-card-scope contract self-check rejected compliant plain-text In-Flight Board phrasing")
-_hsk, _hdr = html_card_scope_ok_fixture["babbage/SKILL.md"], html_card_scope_ok_fixture["babbage/docs/dispatch-reference.md"]
+_hsk, _hdr = html_card_scope_ok_fixture["babbage/workflow.md"], html_card_scope_ok_fixture["babbage/docs/dispatch-reference.md"]
 check_muts(check_html_card_scope_contract, html_card_scope_ok_fixture, "html-card-scope contract", (
-    ("SKILL.md restores former default In-Flight Board instruction alongside new policy", {**html_card_scope_ok_fixture, "babbage/SKILL.md": _hsk + "Use `html_preview` then `html_render` by `path` per [HTML Card Rendering](docs/dispatch-reference.md#html-card-rendering) for candidate lists, closeouts, the In-Flight Board, and structure or dependency diagrams.\n"}, "must not match"),
-    ("SKILL.md adds In-Flight Board to default-only scope", {**html_card_scope_ok_fixture, "babbage/SKILL.md": _hsk + "Render HTML cards by default only for candidates and the In-Flight Board.\n"}, "must not match"),
-    ("SKILL.md drops human decision points gate", "babbage/SKILL.md", "only at human decision points or on explicit request (including for the In-Flight Board)", "for all reports", "missing"),
-    ("SKILL.md drops monitoring rounds plain-text rule", "babbage/SKILL.md", "updates and monitoring rounds", "updates", "missing"),
+    ("SKILL.md restores former default In-Flight Board instruction alongside new policy", {**html_card_scope_ok_fixture, "babbage/workflow.md": _hsk + "Use `html_preview` then `html_render` by `path` per [HTML Card Rendering](docs/dispatch-reference.md#html-card-rendering) for candidate lists, closeouts, the In-Flight Board, and structure or dependency diagrams.\n"}, "must not match"),
+    ("SKILL.md adds In-Flight Board to default-only scope", {**html_card_scope_ok_fixture, "babbage/workflow.md": _hsk + "Render HTML cards by default only for candidates and the In-Flight Board.\n"}, "must not match"),
+    ("SKILL.md drops human decision points gate", "babbage/workflow.md", "only at human decision points or on explicit request (including for the In-Flight Board)", "for all reports", "missing"),
+    ("SKILL.md drops monitoring rounds plain-text rule", "babbage/workflow.md", "updates and monitoring rounds", "updates", "missing"),
     ("dispatch-reference adds board to default scope", "babbage/docs/dispatch-reference.md", "`candidates`,", "`candidates`, `board`,", "must not match"),
     ("dispatch-reference drops human sign-off qualifier on closeout", "babbage/docs/dispatch-reference.md", "`closeout` when human sign-off is required", "`closeout` on every merge", "missing"),
     ("dispatch-reference drops routine In-Flight Board plain-text ban", "babbage/docs/dispatch-reference.md", "- Do not render HTML cards by default for routine `In-Flight Board` updates or scheduled monitoring rounds; report them in plain text.\n", "- Render the In-Flight Board card on each update.\n", "missing"),
@@ -1753,7 +1755,7 @@ run_contract("retro decision-gate", root_doc_files, RETRO_GATE_CHECKS, (
 # Tower Handover contract.
 HANDOVER_REF, HANDOVER_MAX_LINES = "babbage/docs/handover.md", 140
 HANDOVER_POINTER_REQUIRED = (
-    ("Header", r"^\[Tower Handover v2\] Read <skill-dir>/SKILL\.md and <skill-dir>/docs/handover\.md, then take over as Tower\.$"),
+    ("Header", r"^\[Tower Handover v2\] Read <skill-dir>/workflow\.md and <skill-dir>/docs/handover\.md, then take over as Tower\.$"),
     ("Pointer Schema", r"^Pointer Schema: babbage\.handover\.pointer\.v1$"),
     ("Skill dir", r"^Skill dir:[ \t]*\S"),
     ("Generation", r"^Generation: Gen <n>$"),
@@ -1771,7 +1773,7 @@ HANDOVER_CONTRACT_CHECKS = (
     (HANDOVER_REF, _s(r"## 1\. Checkpoints and Thresholds", r"^## "), (r"(?i)before each Train launch", r"(?i)end of every turn while a `Drain Set`", r"`itemCount >= 450`", r"`itemCount >= 600`[^.]*`context compaction`", r"(?i)even while draining", r"(?i)every effective wakeup", r"no further `t3_thread_launch` or `delegate_task`[^.]*except the handover's own `t3_thread_launch`", r"(?i)shrink-only `Drain Set`[^:]*: only `Queue` Trains that are `Watching` with an open PR", r"(?i)Takeover debounce:\*\*[^.;]*first turn[^.;]*formal handover", r"(?i)`Drain Set`[^.]*current-gen only[^.]*never enters the handover snapshot", ), (r"runCount`?\s*(?:>=|≥|>)", )),
     (HANDOVER_REF, _s(r"## 2\. Outgoing Tower"), (r"<skill-dir>/scripts/handover-state\.py.*?`projectId` = thread metadata; `batchId` = Gen 1's verified `threadId`, unchanged across gens/retries \(`--project-id`, `--batch-id`, `--generation`\)", r"decisions\.tsv", r"handover-state\.py append[^.]*`User Decisions`[^.]*never inline", r"`Wave`, `Runtime Mode`, `Report Delivery`.*?`Ticket`.*?`Test Infrastructure Authorization`, `Allowed Files`, `Isolated Resources`, `PR`, `Origin`", r"`next patrol time`, per-Train markers, `silent-since` (?:and|&) no-progress counts", r"handover-state\.py write[^.]*final state mutation", r"handover-state\.py render-pointer[^.]*`≤ 30` lines / `≤ 2,500` chars[^.]*fail before launch without truncation", r"`\[A-Za-z0-9\._-\]\{1,128\}`", r"Uncertain delivery retries with the exact same snapshot (?:and|&) `clientRequestId`", r"confirmed failure[^.]*stay on duty in-session for stops, brakes and late decisions.*?never `write` a second `launchRequestId` or `append` to `decisions\.tsv` for the sealed gen", r"On success[^.]*route later stops/decisions to `Gen g\+1`", ), (r"(?i)next check times?", )),
     (HANDOVER_REF, _s(r"## 3\. Retire the Outgoing Tower"), (r'After presenting the successor link[^.]*`t3_thread_organize` with only `action: "unpin"`', r"\[Tower Relay\][^.]*\..*?Once delivery succeeds[^.]*\[Environment Cleanup\]", r'`t3_thread_organize` at turn end with only `action: "settle"`[^.]*no direct subagent[^.]*no result[^.]*cleanup is complete', r"retirement never archives the thread automatically", ), ()),
-    (HANDOVER_REF, INCOMING_SEC_RE, (r"Read only `SKILL\.md`, this file and any listed Project Ledger", r"Without an explicit user request, never read, wait on, inspect the queues of, or organize any predecessor Tower", r"Ignore legacy `Outgoing Tower`, `Outgoing Towers`, `Transferred Trains`", r"`\[Tower Handover v2\]`.*?`Pointer Schema: babbage\.handover\.pointer\.v1` and `Generation == Snapshot Generation \+ 1` before claiming Trains, then run `handover-state\.py read` checking `sha256`, `generation` \(`Snapshot Generation`\), `projectId`, `batchId`, `launchRequestId` at `--as-of <current UTC takeover time>`", r"fail closed — stop and report without legacy fallback, empty batch or predecessor reads", r"read-only legacy parsing only on a positive `\[Tower Handover\]` match \(no `v2`/pointer headers", r"After pinning and verifying identity[^.]*claim each in-flight `Queue` Train", r"Pull reports for `Pull Reports` Trains with `t3_thread_read` on their Train threads", r"pending-decision PR[^.]*link only[^.]*\. Defer full checks", r"Before release, verify the current head and full checks", r"equals `Tower Runtime Mode`[^.]*without opening `routing\.md`", r"`read_issue`[^.]*\(dispatch-reference\.md#ticket-selection-branches\)", ), (r"(?i)Read the skill, routing table", r"\b(?:activeRunId|pendingBackgroundTasks)\b", r'`action: "(?:archive|unpin|settle)"`', r"`t3_queue`.*`t3_queue`", )),
+    (HANDOVER_REF, INCOMING_SEC_RE, (r"Read only `workflow\.md`, this file and any listed Project Ledger", r"Without an explicit user request, never read, wait on, inspect the queues of, or organize any predecessor Tower", r"Ignore legacy `Outgoing Tower`, `Outgoing Towers`, `Transferred Trains`", r"`\[Tower Handover v2\]`.*?`Pointer Schema: babbage\.handover\.pointer\.v1` and `Generation == Snapshot Generation \+ 1` before claiming Trains, then run `handover-state\.py read` checking `sha256`, `generation` \(`Snapshot Generation`\), `projectId`, `batchId`, `launchRequestId` at `--as-of <current UTC takeover time>`", r"fail closed — stop and report without legacy fallback, empty batch or predecessor reads", r"read-only legacy parsing only on a positive `\[Tower Handover\]` match \(no `v2`/pointer headers", r"After pinning and verifying identity[^.]*claim each in-flight `Queue` Train", r"Pull reports for `Pull Reports` Trains with `t3_thread_read` on their Train threads", r"pending-decision PR[^.]*link only[^.]*\. Defer full checks", r"Before release, verify the current head and full checks", r"equals `Tower Runtime Mode`[^.]*without opening `routing\.md`", r"`read_issue`[^.]*\(dispatch-reference\.md#ticket-selection-branches\)", ), (r"(?i)Read the skill, routing table", r"\b(?:activeRunId|pendingBackgroundTasks)\b", r'`action: "(?:archive|unpin|settle)"`', r"`t3_queue`.*`t3_queue`", )),
     (HANDOVER_REF, r"(?ms)^## 5\. Bounded Train Monitoring\n.*", (r"\*\*`Queue`\.\*\*[^.]*\. Arm a silence check[^,]*`PR-only Brake`[^,]*expects a Train report \(incl\. PR-less\); skip CI/Tower/user waits", r"one deduplicated `30m` one-shot `schedule_task` \(`bindToCurrentThread: true`, `freshSession: false`\), token-only prompt \(no Train IDs\); ignore stale tokens", r"Keep `next patrol time`, markers, `silent-since` \(set at launch/eligibility; reset with count on progress\) & counts", r"on patrol wake or `next patrol time <= now`, sweep all eligible Trains via `t3_thread_read` first", r"process reports once by run/report id; if silent `≥ 25m`, increment count & advance `silent-since`; failed Queue per \[routing\]\(routing\.md#runtime-provider-failure\); at count `4`, stop monitoring that Train (?:and|&) escalate", r"cancel via `delete_scheduled_task` on handover, `Stopped`, or none eligible, else keep future timer or arm future restored/`30m` \(cancel prior\)", r"If scheduling is unavailable, report which Trains lack a silence check\.", ), (r"(?i)next check times?|due Train IDs|token \+ IDs|\bearliest\b|`4` checks", )),
     ("babbage/docs/dispatch-reference.md", _s(r"## Thread Identity Self-Check", r"^## "), (), (r"Cross-driver Tool Approval Limits", )),
     ("babbage/docs/dispatch-reference.md", _s(r"## Visual Track Guidance", r"^## "), (r"handover snapshot's `Pending Work`[^)]*\(handover\.md#2-outgoing-tower\)", ), ()),
@@ -1802,7 +1804,7 @@ check_muts(check_handover_contract, root_doc_files, "handover contract", (
     ("missing tool ban", HANDOVER_REF, "no further `t3_thread_launch` or `delegate_task`", "no further Train"),
     ("missing handover exemption", HANDOVER_REF, ", except the handover's own\n  `t3_thread_launch`", ""),
     ("missing per-turn recheck", HANDOVER_REF, "end of every turn while a `Drain Set`", "next checkpoint"),
-    ("broad incoming reads", HANDOVER_REF, "Read only `SKILL.md`, this file", "Read the skill, routing table"),
+    ("broad incoming reads", HANDOVER_REF, "Read only `workflow.md`, this file", "Read the skill, routing table"),
     ("eager pending-decision CI", HANDOVER_REF, "link only on takeover", "pull full checks on takeover"),
     ("predecessor ledger field", HANDOVER_REF, "Target Base: <default branch or Integration Branch>", "Outgoing Towers (unarchived):\n- Tower: <threadId and link>\nTarget Base: <default branch or Integration Branch>"),
     ("predecessor ID field", HANDOVER_REF, "Target Base: <default branch or Integration Branch>", "Outgoing Tower: <threadId and link>\nTarget Base: <default branch or Integration Branch>"),
@@ -1876,7 +1878,7 @@ ENG_ADJ_CHECKS = (
     ("babbage/docs/pr-ops.md", r"(?ms)^## 4\. Global Brake and Stop\n.*", (r"\(handover\.md#5-bounded-train-monitoring\) for the new batch state", r"Keep PR watches and CI timers off", r"restore its full \[optional CI wait state\]", ), ()),
     ("babbage/docs/handover.md", _s(r"## 2\. Outgoing Tower"), (r"cycles spent `0–2`, prior blocking IDs, reviewed SHA and repair child Tickets, distinct from per-Train `PR Repair Batches Used`", ), ()),
     ("docs/adr/0016-integration-seam-review.md", r"(?ms)^# .*", (r"最多 2 轮自动修复", r"第 2 轮仅处理第 1 轮后新出现的确定性非产品阻塞"), (r"最多 1 轮自动修复", )),
-    ("babbage/SKILL.md", _s(r"## 6\. Automatic Handover"), (r"before each Train launch", ), (r"before a wave", )),
+    ("babbage/workflow.md", _s(r"## 6\. Automatic Handover"), (r"before each Train launch", ), (r"before a wave", )),
     ("babbage/docs/roles/explorer.md", _s(r"# Exploration"), (r"\(common-discipline\.md#top-level-trains\)", r"\(common-discipline\.md#all-trains-and-subagents\)", ), (r"t3_thread_send|t3_thread_organize", )),
 )
 run_contract("engineering-adjudication", all_md, ENG_ADJ_CHECKS, (
@@ -1892,7 +1894,7 @@ run_contract("engineering-adjudication", all_md, ENG_ADJ_CHECKS, (
     ("batch-wide routing block", "babbage/docs/dispatch-reference.md", "keep\n  filling open execution slots with independent", "wait before dispatching other"),
     ("clean rebase charged", "babbage/docs/pr-ops-branches-recovery.md", "uses no PR repair\nbatch", "uses a PR repair batch"),
     ("optional CI loses progress reset", "babbage/docs/pr-ops-branches-recovery.md", "Reset the no-progress count", "Preserve the no-progress count"),
-    ("before a wave regression", "babbage/SKILL.md", "before each Train launch", "before a wave"),
+    ("before a wave regression", "babbage/workflow.md", "before each Train launch", "before a wave"),
     ("explorer duplicates t3_thread_send", "babbage/docs/roles/explorer.md", "common-discipline.md#top-level-trains", "t3_thread_send"),
     ("missing split-ticket overrule", "babbage/docs/pr-closeout-exceptions.md", "Preserve the Reviewer's original report verbatim", "Replace the Reviewer's original report"),
     ("restored cost-only overrule", "babbage/docs/pr-closeout-exceptions.md", "verifiable code counter-evidence", "splitting carries real cost"),
@@ -1902,7 +1904,7 @@ run_contract("engineering-adjudication", all_md, ENG_ADJ_CHECKS, (
 RUNNER_ROLE_CHAR_CAP = 4500
 RUNNER_CONTRACT_CHECKS = (
     ("babbage/docs/roles/runner.md", r"(?ms)^# Runner Train\n.*", (r"`Code Ref`", r"`Executed SHA`", r"`Resource Lock`", r"`Run Budget`", r"`Abort Conditions`", r"`Stopped`", r"mode: \"auto\"", r"`Artifact Storage`", r"Resource Release: FAILED \(FROZEN_DIRTY\)", r"\(common-discipline\.md#top-level-trains\)", r"(?i)open no PR")),
-    ("babbage/SKILL.md", _s(r"## 3\. Dispatch"), (r"When the Brief template defines `## Subagent Models`", )),
+    ("babbage/workflow.md", _s(r"## 3\. Dispatch"), (r"When the Brief template defines `## Subagent Models`", )),
     ("babbage/docs/dispatch-reference.md", _s(r"## Train Launch"), (r"\(ticket-template\.md#runner-train\)", )),
     ("babbage/docs/pr-ops.md", r"(?ms)^## 4\. Global Brake and Stop\n.*", (r"running `Runner Train`[^.]*`t3_thread_send` \(`mode: \"auto\"`", r"confirm job exit and `Resource Release`")),
     ("babbage-setup/root-doc-check.md", _s(r"## 4\. Gates and extension pointers"), (r"optional `Runner` row", )),
@@ -1931,23 +1933,23 @@ check_muts(check_runner_contract, root_doc_files, "runner contract", (
 ))
 
 CONCURRENCY_CHECKS = (
-    ("babbage/SKILL.md", _s(r"### Collision Checks and Batch State"), (r"`Continuous Advance`[^|\n]*up to 3[^|\n]*active Trains by default", r"(?i)user-overridable", r"\(docs/dispatch-reference\.md#dispatch-concurrency\)", ), (r"(?i)\brefill\b|`Drain Set`|Project Ledger", ), ),
-    ("babbage/SKILL.md", _s(r"## 3\. Dispatch"), (r"(?i)handover before each launch", r"(?i)fill(?:ing)? (?:open )?slots.*?report and end the turn"), (), ),
-    ("babbage/docs/dispatch-reference.md", _s(r"## Dispatch Concurrency"), (r"(?i)`Continuous Advance`[^.]*`PR-only Brake`[^.]*up to `3` active executing Trains by default", r"(?i)currently executing[^.]*`Running`[^.]*concurrency cap", r"(?i)frees its execution slot[^.]*collision checks", r"(?i)automatically refill freed slots[^.]*next effective wakeup", r"(?i)do not wait for the entire current wave to clear", r"(?i)override[^.]*`User Decisions`[^.]*\(handover\.md#2-outgoing-tower\)", r"(?i)\(\.\./SKILL\.md#collision-checks-and-batch-state\)", r"(?i)\(pr-ops\.md#4-global-brake-and-stop\)[^.]*`Stopped` halts all dispatches[^,]*,\s*whereas `PR-only Brake` blocks merges only", r"(?i)\(handover\.md#1-checkpoints-and-thresholds\)[^.]*`Drain Set`[^.]*stop launching new Trains", ), (r"(?:itemCount|runCount)`?\s*(?:>=|≥|>|=)\s*\d", r"(?i)unarchived in-flight Trains|Project Ledger|`Pending Work`|`Investigation Scope`|`Resource Lock`"), ),
+    ("babbage/workflow.md", _s(r"### Collision Checks and Batch State"), (r"`Continuous Advance`[^|\n]*up to 3[^|\n]*active Trains by default", r"(?i)user-overridable", r"\(docs/dispatch-reference\.md#dispatch-concurrency\)", ), (r"(?i)\brefill\b|`Drain Set`|Project Ledger", ), ),
+    ("babbage/workflow.md", _s(r"## 3\. Dispatch"), (r"(?i)handover before each launch", r"(?i)fill(?:ing)? (?:open )?slots.*?report and end the turn"), (), ),
+    ("babbage/docs/dispatch-reference.md", _s(r"## Dispatch Concurrency"), (r"(?i)`Continuous Advance`[^.]*`PR-only Brake`[^.]*up to `3` active executing Trains by default", r"(?i)currently executing[^.]*`Running`[^.]*concurrency cap", r"(?i)frees its execution slot[^.]*collision checks", r"(?i)automatically refill freed slots[^.]*next effective wakeup", r"(?i)do not wait for the entire current wave to clear", r"(?i)override[^.]*`User Decisions`[^.]*\(handover\.md#2-outgoing-tower\)", r"(?i)\(\.\./workflow\.md#collision-checks-and-batch-state\)", r"(?i)\(pr-ops\.md#4-global-brake-and-stop\)[^.]*`Stopped` halts all dispatches[^,]*,\s*whereas `PR-only Brake` blocks merges only", r"(?i)\(handover\.md#1-checkpoints-and-thresholds\)[^.]*`Drain Set`[^.]*stop launching new Trains", ), (r"(?:itemCount|runCount)`?\s*(?:>=|≥|>|=)\s*\d", r"(?i)unarchived in-flight Trains|Project Ledger|`Pending Work`|`Investigation Scope`|`Resource Lock`"), ),
     ("babbage/docs/handover.md", _s(r"## 2\. Outgoing Tower"), (r"temporary user instructions[^.]*\(dispatch-reference\.md#dispatch-concurrency\)", ), (), ),
     ("babbage/docs/handover.md", INCOMING_SEC_RE, (r"(?i)apply `User Decisions`[^.]*concurrency override", ), (), ),
     ("babbage/docs/pr-ops.md", r"(?ms)^## 4\. Global Brake and Stop\n.*", (r"(?i)\*\*PR-only Brake\.\*\*[^.]*merges only[^.]*dispatch boundaries unchanged[^.]*\.\s*Mark every open batch PR", ), (r"(?i)Mark dequeued PRs", ), ),
 )
 concurrency_ok_fixture = {
-    "babbage/SKILL.md": ("### Collision Checks and Batch State\n" "| `发车` | Enter `Continuous Advance`: launch up to 3 collision-free active Trains by default " "(user-overridable; [Dispatch Concurrency](docs/dispatch-reference.md#dispatch-concurrency)). |\n" "## 3. Dispatch\n" "3. Check handover before each launch. After filling open slots, report and end the turn.\n"),
-    "babbage/docs/dispatch-reference.md": ("## Dispatch Concurrency\n" "- In `Continuous Advance` or `PR-only Brake`, run up to `3` active executing Trains by default.\n" "- Count Trains currently executing (`Running`) toward the concurrency cap; leaving active execution " "frees its execution slot while open PRs stay in collision checks. Automatically refill freed slots on " "the next effective wakeup; do not wait for the entire current wave to clear.\n" "- Carry any override in `User Decisions` via [Tower Handover](handover.md#2-outgoing-tower).\n" "- Respect [Collision Checks](../SKILL.md#collision-checks-and-batch-state), " "[Global Brake](pr-ops.md#4-global-brake-and-stop) (`Stopped` halts all dispatches, whereas " "`PR-only Brake` blocks merges only), and [Handover](handover.md#1-checkpoints-and-thresholds) " "(`Drain Set` requires Tower to stop launching new Trains).\n"),
+    "babbage/workflow.md": ("### Collision Checks and Batch State\n" "| `发车` | Enter `Continuous Advance`: launch up to 3 collision-free active Trains by default " "(user-overridable; [Dispatch Concurrency](docs/dispatch-reference.md#dispatch-concurrency)). |\n" "## 3. Dispatch\n" "3. Check handover before each launch. After filling open slots, report and end the turn.\n"),
+    "babbage/docs/dispatch-reference.md": ("## Dispatch Concurrency\n" "- In `Continuous Advance` or `PR-only Brake`, run up to `3` active executing Trains by default.\n" "- Count Trains currently executing (`Running`) toward the concurrency cap; leaving active execution " "frees its execution slot while open PRs stay in collision checks. Automatically refill freed slots on " "the next effective wakeup; do not wait for the entire current wave to clear.\n" "- Carry any override in `User Decisions` via [Tower Handover](handover.md#2-outgoing-tower).\n" "- Respect [Collision Checks](../workflow.md#collision-checks-and-batch-state), " "[Global Brake](pr-ops.md#4-global-brake-and-stop) (`Stopped` halts all dispatches, whereas " "`PR-only Brake` blocks merges only), and [Handover](handover.md#1-checkpoints-and-thresholds) " "(`Drain Set` requires Tower to stop launching new Trains).\n"),
     "babbage/docs/handover.md": ("## 2. Outgoing Tower\n" "1. Record temporary user instructions ([Dispatch Concurrency](dispatch-reference.md#dispatch-concurrency)).\n" "## 4. Incoming Tower\n" "1. Apply `User Decisions`, including the concurrency override.\n"),
     "babbage/docs/pr-ops.md": ("## 4. Global Brake and Stop\n" "- **PR-only Brake.** Block merges only (dispatch boundaries unchanged). Mark every open batch PR braked.\n"),
 }
 run_contract("dispatch-concurrency", root_doc_files, CONCURRENCY_CHECKS, (
-    ("missing default 3 in SKILL.md", "babbage/SKILL.md", "up to 3", "up to 1"),
-    ("leaked Drain Set in SKILL.md", "babbage/SKILL.md", "user-overridable;", "user-overridable (`Drain Set`);"),
-    ("single-launch turn end in SKILL.md", "babbage/SKILL.md", "After filling open slots", "After launching one Train"),
+    ("missing default 3 in SKILL.md", "babbage/workflow.md", "up to 3", "up to 1"),
+    ("leaked Drain Set in SKILL.md", "babbage/workflow.md", "user-overridable;", "user-overridable (`Drain Set`);"),
+    ("single-launch turn end in SKILL.md", "babbage/workflow.md", "After filling open slots", "After launching one Train"),
     ("unarchived slot count regression", "babbage/docs/dispatch-reference.md", "Count Trains currently executing (`Running`)", "Count unarchived in-flight Trains"),
     ("missing slot refill", "babbage/docs/dispatch-reference.md", "Automatically refill freed slots", "Schedule next wave"),
     ("missing no-wave-wait", "babbage/docs/dispatch-reference.md", "do not wait for the entire current wave to clear", "wait for the wave"),
@@ -1986,8 +1988,8 @@ run_contract("real-device-capture", root_doc_files, REAL_DEVICE_CAPTURE_CHECKS, 
 CO_DISPATCH_CHECKS = (
     ("GLOSSARY.md", _s(r"### 任务与调度", r"^### |\Z"), (r"\*\*合车\*\* \(`Co-dispatch`\)", r"\*\*解编\*\* \(`De-bundle`\)"), ()),
     ("docs/adr/0019-controlled-co-dispatch-and-de-bundle.md", r"(?ms)^# .*", (r"0014-one-outcome-per-ticket-and-supersede\.md", r"501–1000", r"WARN_500_SPLIT_CHECK", r"解编"), ()),
-    ("babbage/SKILL.md", _s(r"### Collision Checks and Batch State"), (r"\(docs/dispatch-reference\.md#controlled-co-dispatch\)", ), (r"400|Blocked by|blacklist", )),
-    ("babbage/SKILL.md", _s(r"## 4\. Train Closeout and Release"), (r"\(docs/pr-closeout-exceptions\.md#de-bundle\)", ), ()),
+    ("babbage/workflow.md", _s(r"### Collision Checks and Batch State"), (r"\(docs/dispatch-reference\.md#controlled-co-dispatch\)", ), (r"400|Blocked by|blacklist", )),
+    ("babbage/workflow.md", _s(r"## 4\. Train Closeout and Release"), (r"\(docs/pr-closeout-exceptions\.md#de-bundle\)", ), ()),
     ("babbage/docs/dispatch-reference.md", _s(r"## Controlled Co-dispatch"), (r"`N = 2`", r"silently fall back", r"same page or component", r"Partial Visual Tickets", r"`Investigation Scope`", r"neither Ticket may have a `Blocked by`", r"never read business source code", r"non-blacklisted core source file", r"`≤ 350`", r"`≤ 400`", ), ()),
     ("babbage/docs/ticket-template.md", _s(r"## Code Train", r"^## Read-only Train\b|\Z"), (r"`Tickets:`", r"- Joint Delivery:", r"authorized batch policy"), ()),
     ("babbage/docs/roles/coder.md", _s(r"# Coder Role"), (r"`Tickets:` with `- Joint Delivery:`", r"\(coder-exceptions\.md#joint-co-dispatch-execution\)"), ()),
@@ -2035,8 +2037,8 @@ T3_NATIVE_CHECKS = (
     ("babbage/docs/roles/reviewer.md", _s(r"## Inputs"), (r"`read_issue`[^)]*dispatch-reference\.md#ticket-selection-branches", ), ()),
     ("babbage/docs/roles/sweeper-execute.md", r"(?ms)^# Sweeper Stage 2.*", (r"`read_issue`", r"`pull_request_create`"), ()),
     ("babbage/docs/roles/sweeper-scan.md", _s(r"## 1\. Low-value Existing Tests"), (r"`read_issue`", ), ()),
-    ("babbage/SKILL.md", _s(r"### Collision Checks and Batch State"), (r"`pull_request_list`", ), ()),
-    ("babbage/SKILL.md", _s(r"## 4\. Train Closeout and Release"), (r"`comment_on_issue`", ), ()),
+    ("babbage/workflow.md", _s(r"### Collision Checks and Batch State"), (r"`pull_request_list`", ), ()),
+    ("babbage/workflow.md", _s(r"## 4\. Train Closeout and Release"), (r"`comment_on_issue`", ), ()),
     ("babbage-cleanup/SKILL.md", _s(r"## 1\. Set Scope and Protections"), (r"`pull_request_list`", ), ()),
 )
 def check_t3_native_contract(docs: dict[str, str]) -> list[str]:
@@ -2074,7 +2076,7 @@ run_contract("viewer-native", root_doc_files, VIEWER_NATIVE_CHECKS, (
 ))
 
 T3_THREAD_TOOLS_CHECKS = (
-    ("babbage/SKILL.md", _s(r"## 3\. Dispatch"), (r"\(docs/dispatch-reference\.md#train-launch\)", r"\(docs/routing\.md#runtime-provider-failure\)", ), ),
+    ("babbage/workflow.md", _s(r"## 3\. Dispatch"), (r"\(docs/dispatch-reference\.md#train-launch\)", r"\(docs/routing\.md#runtime-provider-failure\)", ), ),
     ("babbage/docs/dispatch-reference.md", _s(r"## Train Launch"), (r"ordinary `t3_thread_launch`[^.]*stable `clientRequestId`", r"exact request with the same key", ), ),
     ("babbage/docs/roles/coder.md", _s(r"## Workflow", r"^### |\Z"), (r"\(coder-exceptions\.md#single-slot-brief-amendment\)", ), ),
     ("babbage/docs/roles/coder-exceptions.md", _s(r"## Single-Slot Brief Amendment"), (r"\(\.\./routing\.md#runtime-provider-failure\)", ), ),

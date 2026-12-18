@@ -37,6 +37,7 @@ Native Windows installation is not yet supported.
 ```bash
 git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
 ~/.agents/babbage/scripts/install.sh
+python3 -m pip install 'pydantic>=2.0'
 ```
 
 Before invoking any skill, the caller must verify that its SKILL.md is readable. If missing or unreadable,
@@ -49,8 +50,8 @@ Open your target repository in T3 Code and start in four steps:
    cooldown failover, check your repo's root docs and gate commands, and configure custom Tracks.
 2. **Turn your spec into small Tickets**: once you've worked out the requirements your favorite way, run
    `/babbage-tickets` to break them into atomic GitHub Issues with dependency ordering.
-3. **Let Tower run the dispatch**: invoke `/babbage`, say `list candidates` to see what's ready, `dispatch` to launch
-   parallel Trains, or `open PRs only, do not merge` / `stop` to brake anytime.
+3. **Run a Ticket**. Invoke `/babbage` with the Ticket, Worker, and Verifier. The gate checks the commit and review,
+   then gives you an HTML card with the SHA to check before you decide whether to merge.
 4. **Clean up and tune when needed**: run `/babbage-cleanup` when dead weight accumulates, and `/babbage-retro` after
    a batch to see which models slipped and refine your routing.
 

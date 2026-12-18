@@ -16,9 +16,10 @@ submitting:
 
 ## Pre-Commit Checks
 
-Run the repository's unified check script (the same entry point used by CI):
+Install the test dependencies and run the same checks as CI.
 
 ```bash
+python3 -m pip install 'pydantic>=2.0' pytest
 ./scripts/check.sh
 ```
 
