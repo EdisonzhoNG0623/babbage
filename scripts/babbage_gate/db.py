@@ -73,7 +73,7 @@ def init_db(db_path: Path) -> None:
 
 @contextmanager
 def write_transaction(conn):
-    # A CLI operation may already hold the write lock across Git and DB changes.
+    # A CLI operation can group artifact writes and a state update.
     if conn.in_transaction:
         yield
         return

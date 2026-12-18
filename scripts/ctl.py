@@ -3,8 +3,12 @@
 
 import argparse
 import json
+import math
+import os
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 try:
@@ -85,6 +89,39 @@ def task_result(task: dict, **fields) -> dict:
     return {"ok": True, "task_id": task["task_id"], "state": task["state"], **fields}
 
 
+@contextmanager
+def operation_lock(runtime: Path, name: str):
+    # Keep the inode stable across invocations. Closing the handle releases
+    # the OS lock even if a command crashes.
+    locks = runtime / "locks"
+    db.private_dir(locks)
+    path = locks / name
+    if path.is_symlink():
+        raise ValueError(f"Invalid operation lock: {path}")
+    with path.open("ab") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError(f"Another command is operating on {name}") from exc
+        yield
+
+
+@contextmanager
+def task_update(conn, task: dict):
+    with db.write_transaction(conn):
+        if db.get_task(conn, task["task_id"]) != task:
+            raise ValueError(f"Task changed during command: {task['task_id']}")
+        yield
+
+
 def preflight(conn, repo: Path, task: dict) -> dict:
     require_state(task, State.PENDING)
     base_sha = None
@@ -95,16 +132,22 @@ def preflight(conn, repo: Path, task: dict) -> dict:
         path, branch = git_ops.create_worktree(repo, task["task_id"], base_sha)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         feedback = error_message(exc)
-        task = db.transition_state(
-            conn, task["task_id"], State.ABORTED, base_sha=base_sha,
-            escalation_reason="SAME_MODEL_FAMILY" if feedback == "SAME_MODEL_FAMILY" else "PREFLIGHT_FAILED",
-            last_feedback=feedback,
-        )
+        with task_update(conn, task):
+            task = db.transition_state(
+                conn, task["task_id"], State.ABORTED, base_sha=base_sha,
+                escalation_reason="SAME_MODEL_FAMILY" if feedback == "SAME_MODEL_FAMILY" else "PREFLIGHT_FAILED",
+                last_feedback=feedback,
+            )
         return task_result(task, ok=False, error=feedback, worktree_path=None, branch_name=None, base_sha=base_sha)
-    task = db.transition_state(
-        conn, task["task_id"], State.DISPATCHED,
-        worktree_path=str(path), branch_name=branch, base_sha=base_sha,
-    )
+    try:
+        with task_update(conn, task):
+            task = db.transition_state(
+                conn, task["task_id"], State.DISPATCHED,
+                worktree_path=str(path), branch_name=branch, base_sha=base_sha,
+            )
+    except Exception:
+        git_ops.remove_worktree(repo, str(path), branch)
+        raise
     return task_result(task, worktree_path=str(path), branch_name=branch, base_sha=base_sha)
 
 
@@ -170,7 +213,8 @@ def next_action(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         prompt = render.render_verifier_prompt(repo, task, ticket, worker, diff)
         payload = thread_payload(task, "verifier", prompt, repo)
         if state == State.IMPLEMENTED:
-            task = db.transition_state(conn, ticket.task_id, State.VERIFYING)
+            with task_update(conn, task):
+                task = db.transition_state(conn, ticket.task_id, State.VERIFYING)
     elif state == State.AWAITING_HUMAN:
         action = "AWAIT_HUMAN_APPROVAL"
         path = render.report_path(repo, ticket.task_id)
@@ -194,6 +238,28 @@ def thread_payload(task: dict, role: str, prompt: Path, repo: Path) -> dict:
     }
 
 
+def run_test_command(command: str, path: Path, timeout: float) -> None:
+    with subprocess.Popen(
+        command, shell=True, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace", env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+            raise ValueError(f"Test command timed out after {timeout:g}s: {command}") from exc
+    if process.returncode:
+        feedback = (stderr + stdout)[-2000:]
+        raise ValueError(feedback or f"Test command exited {process.returncode}: {command}")
+
+
 def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> dict:
     output = read_handoff(handoff, WorkerOutput, ticket.task_id)
     path = require_worktree(repo, task)
@@ -208,13 +274,12 @@ def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> d
     violations = git_ops.check_scope_guard(changed_files, ticket.allowed_paths)
     if violations:
         raise ValueError(f"Scope Guard rejected paths: {violations!r}")
-    for command in ticket.test_commands:
-        result = subprocess.run(
-            command, shell=True, cwd=path, capture_output=True, text=True, errors="replace",
-        )
-        if result.returncode:
-            feedback = (result.stderr + result.stdout)[-2000:]
-            raise ValueError(feedback or f"Test command exited {result.returncode}: {command}")
+    if ticket.test_commands:
+        timeout = float(os.environ.get("BABBAGE_TEST_TIMEOUT_SECONDS", "300"))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("BABBAGE_TEST_TIMEOUT_SECONDS must be a positive finite number")
+        for command in ticket.test_commands:
+            run_test_command(command, path, timeout)
     require_clean(path)
     if git_ops.get_head_sha(path) != actual_head or git_ops.branch_head(repo, task["branch_name"]) != actual_head:
         raise ValueError("Worktree HEAD and task branch must match the validated commit")
@@ -228,25 +293,28 @@ def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         output = check_worker(repo, task, ticket, handoff)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         feedback = error_message(exc)
-        db.save_artifact(conn, ticket.task_id, "GATE_ERROR", {"feedback": feedback})
-        new_retry = task["retry_count"] + 1
-        escalated = new_retry > task["max_retries"]
-        fields = {"retry_count": new_retry, "last_feedback": feedback}
-        extra = {}
-        if escalated:
-            task = db.transition_state(
-                conn, ticket.task_id, State.AWAITING_HUMAN, **fields,
-                escalation_reason="MAX_RETRIES_EXCEEDED",
-            )
-            extra["report_path"] = str(review_card(conn, repo, task, ticket))
-        else:
-            task = db.update_task_fields(conn, ticket.task_id, **fields)
+        with task_update(conn, task):
+            db.save_artifact(conn, ticket.task_id, "GATE_ERROR", {"feedback": feedback})
+            new_retry = task["retry_count"] + 1
+            escalated = new_retry > task["max_retries"]
+            fields = {"retry_count": new_retry, "last_feedback": feedback}
+            extra = {}
+            if escalated:
+                task = db.transition_state(
+                    conn, ticket.task_id, State.AWAITING_HUMAN, **fields,
+                    escalation_reason="MAX_RETRIES_EXCEEDED",
+                )
+            else:
+                task = db.update_task_fields(conn, ticket.task_id, **fields)
         if handoff.is_file() or handoff.is_symlink():
             handoff.unlink()
+        if escalated:
+            extra["report_path"] = str(review_card(conn, repo, task, ticket))
         return task_result(task, ok=False, error=feedback, passed=False, escalated=escalated, feedback=feedback, **extra)
 
-    db.save_artifact(conn, ticket.task_id, "WORKER_OUTPUT", output)
-    task = db.transition_state(conn, ticket.task_id, State.IMPLEMENTED, head_sha=output["head_sha"], last_feedback=None)
+    with task_update(conn, task):
+        db.save_artifact(conn, ticket.task_id, "WORKER_OUTPUT", output)
+        task = db.transition_state(conn, ticket.task_id, State.IMPLEMENTED, head_sha=output["head_sha"], last_feedback=None)
     handoff.unlink()
     return task_result(task, passed=True, escalated=False, feedback=None)
 
@@ -259,6 +327,8 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         require_clean(path)
         if git_ops.get_head_sha(path) != task["head_sha"]:
             raise ValueError("Verifier changed worktree HEAD")
+        if git_ops.branch_head(repo, task["branch_name"]) != task["head_sha"]:
+            raise ValueError("Verifier changed task branch ref")
         report = read_handoff(handoff, VerifierReport, ticket.task_id)
         if not task["head_sha"].startswith(report.reviewed_sha.lower()):
             raise ValueError("Verifier reviewed_sha does not match validated HEAD")
@@ -268,7 +338,6 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
             decision=None, escalated=False, report_path=None,
         )
 
-    db.save_artifact(conn, ticket.task_id, "VERIFIER_REPORT", report.model_dump())
     approved = report.decision == "APPROVE"
     new_retry = task["retry_count"] + (not approved)
     escalated = not approved and new_retry > task["max_retries"]
@@ -277,15 +346,18 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         "last_feedback": None if approved else json.dumps(report.issues, ensure_ascii=False),
     }
     path = None
-    if approved or escalated:
-        task = db.transition_state(
-            conn, ticket.task_id, State.AWAITING_HUMAN, **fields,
-            escalation_reason="MAX_RETRIES_EXCEEDED" if escalated else None,
-        )
-        path = str(review_card(conn, repo, task, ticket))
-    else:
-        task = db.transition_state(conn, ticket.task_id, State.DISPATCHED, **fields)
+    with task_update(conn, task):
+        db.save_artifact(conn, ticket.task_id, "VERIFIER_REPORT", report.model_dump())
+        if approved or escalated:
+            task = db.transition_state(
+                conn, ticket.task_id, State.AWAITING_HUMAN, **fields,
+                escalation_reason="MAX_RETRIES_EXCEEDED" if escalated else None,
+            )
+        else:
+            task = db.transition_state(conn, ticket.task_id, State.DISPATCHED, head_sha=None, **fields)
     handoff.unlink()
+    if approved or escalated:
+        path = str(review_card(conn, repo, task, ticket))
     result = task_result(task, passed=approved, decision=report.decision, escalated=escalated, report_path=path)
     if not approved:
         result.update(ok=False, error=fields["last_feedback"])
@@ -315,7 +387,8 @@ def approve(conn, repo: Path, task: dict, sha: str) -> dict:
             raise ValueError("Validated worktree or branch is missing")
         merged_sha = git_ops.merge_branch(repo, sha)
     git_ops.remove_worktree(repo, str(path), branch)
-    task = db.transition_state(conn, task["task_id"], State.MERGED)
+    with task_update(conn, task):
+        task = db.transition_state(conn, task["task_id"], State.MERGED)
     return task_result(task, merged_sha=merged_sha)
 
 
@@ -325,7 +398,8 @@ def abort(conn, repo: Path, task: dict) -> dict:
     if task["worktree_path"]:
         path = worktree_path(repo, task)
         git_ops.remove_worktree(repo, str(path), task["branch_name"])
-    return task_result(db.transition_state(conn, task["task_id"], State.ABORTED))
+    with task_update(conn, task):
+        return task_result(db.transition_state(conn, task["task_id"], State.ABORTED))
 
 
 def run(args) -> dict:
@@ -342,16 +416,22 @@ def run(args) -> dict:
             return {"ok": True, "task": db.get_task(conn, args.task_id)} if args.task_id else {
                 "ok": True, "tasks": db.list_tasks(conn),
             }
-        with db.write_transaction(conn):
-            if args.command == "submit":
-                ticket = TicketSpec.model_validate_json(args.ticket.read_bytes())
+        if args.command == "submit":
+            ticket = TicketSpec.model_validate_json(args.ticket.read_bytes())
+            with db.write_transaction(conn):
                 db.insert_task(conn, ticket)
-                return {"ok": True, "task_id": ticket.task_id, "state": State.PENDING}
+            return {"ok": True, "task_id": ticket.task_id, "state": State.PENDING}
+
+        task = db.get_task(conn, args.task_id)
+        # Serialize external effects on the same task without blocking other
+        # tasks' database writes. Approvals also share the main checkout.
+        with operation_lock(db_path.parent, f"task-{task['task_id']}"):
             task = db.get_task(conn, args.task_id)
             if args.command == "preflight":
                 return preflight(conn, repo, task)
             if args.command == "approve":
-                return approve(conn, repo, task, args.sha)
+                with operation_lock(db_path.parent, "approve"):
+                    return approve(conn, repo, task, args.sha)
             if args.command == "abort":
                 return abort(conn, repo, task)
             ticket = TicketSpec.model_validate_json(task["ticket_json"])

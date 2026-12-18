@@ -2157,6 +2157,13 @@ run_contract("closeout-pointer", root_doc_files, CLOSEOUT_POINTER_CHECKS, (
     ("handover resends full report", "babbage/docs/handover.md", r"Tower notice \(compact summary, delta update, or full stop/role report\)", "stop or completion report"),
 ), use_regex=True)
 
+runtime_entry = root / "babbage/SKILL.md"
+source_entry = root / "skills/babbage/SKILL.md"
+if any(path.is_symlink() or not path.is_file() for path in (runtime_entry, source_entry)):
+    errors.append("babbage/SKILL.md and skills/babbage/SKILL.md must be regular files")
+elif runtime_entry.read_bytes() != source_entry.read_bytes():
+    errors.append("babbage/SKILL.md and skills/babbage/SKILL.md must be byte-for-byte identical")
+
 # Core entry docs obey a non-increasing char-count ratchet: min(static ceiling, git-base len(text)).
 ENTRY_CHAR_CAPS: dict[str, int] = {
     "babbage/SKILL.md": 11498, "babbage-setup/SKILL.md": 4243, "babbage-tickets/SKILL.md": 4426,

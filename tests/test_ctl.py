@@ -1,10 +1,13 @@
 import hashlib
 import json
 import os
+import shlex
 import sqlite3
 import stat
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -78,9 +81,9 @@ def submit(repo, **overrides):
     ticket_path = repo / ".babbage/inbox/ticket.json"
     ticket_path.write_text(json.dumps(ticket))
     result = cli(repo, "submit", "--ticket", str(ticket_path))
-    assert result["task_id"] == TASK_ID
+    assert result["task_id"] == ticket["task_id"]
     assert result["state"] == "PENDING"
-    assert cli(repo, "next", TASK_ID)["action"] == "RUN_PREFLIGHT"
+    assert cli(repo, "next", ticket["task_id"])["action"] == "RUN_PREFLIGHT"
 
 
 def dispatch(repo, **overrides):
@@ -181,6 +184,14 @@ def test_verifier_tamper_detection(repo):
     assert "changed worktree HEAD" in committed["error"]
     assert status(repo)["state"] == "VERIFYING"
 
+    git(worktree, "checkout", "--detach", head)
+    ref = f"refs/heads/babbage/{TASK_ID}"
+    for args in (("update-ref", ref, status(repo)["base_sha"]), ("update-ref", "-d", ref)):
+        git(repo, *args)
+        blocked = cli(repo, "gate-verifier", TASK_ID, succeeds=False)
+        assert "changed task branch ref" in blocked["error"]
+        assert status(repo)["state"] == "VERIFYING"
+
 
 def test_verifier_reject_loops_back_with_ralph_prompt(repo):
     worktree = dispatch(repo)
@@ -225,8 +236,9 @@ def test_max_retries_escalates_to_human_with_html_card(repo):
     assert not git(repo, "branch", "--list", f"babbage/{TASK_ID}")
 
 
-def test_full_happy_path_and_sha_locked_approve(repo):
-    worktree = dispatch(repo, test_commands=['python3 -c "from src.a import value; assert value == 2"'])
+def test_full_happy_path_and_sha_locked_approve(repo, monkeypatch):
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    worktree = dispatch(repo, test_commands=['python3 -c "from src.a import value; from pathlib import Path; assert value == 2; assert not Path(\'src/__pycache__\').exists()"'])
     launch = cli(repo, "next", TASK_ID)
     assert launch["action"] == "LAUNCH_WORKER_THREAD"
     assert launch["payload"]["model"] == "mock-a-worker"
@@ -253,3 +265,56 @@ def test_full_happy_path_and_sha_locked_approve(repo):
     assert not worktree.exists()
     assert not git(repo, "branch", "--list", f"babbage/{TASK_ID}")
     assert cli(repo, "next", TASK_ID)["action"] == "STOP"
+
+
+def test_worker_escalation_after_verifier_reject_uses_current_diff(repo):
+    worktree = dispatch(repo, max_retries=1)
+    first_head = reviewing(repo, worktree)
+    handoff(repo, "verifier", reviewed_sha=first_head, decision="REJECT",
+            summary="Round one rejected", issues=["Fix value"])
+    assert cli(repo, "gate-verifier", TASK_ID, succeeds=False)["state"] == "DISPATCHED"
+    assert status(repo)["head_sha"] is None
+
+    (worktree / "src/a.py").write_text("value = 3\n")
+    (worktree / "README.md").write_text("Round two scope violation\n")
+    git(worktree, "commit", "-am", "Round two")
+    second_head = git(worktree, "rev-parse", "HEAD")
+    handoff(repo, "worker", head_sha=second_head, summary="Round two", changed_files=["src/a.py"])
+    result = cli(repo, "gate-worker", TASK_ID, succeeds=False)
+    assert result["state"] == "AWAITING_HUMAN" and result["escalated"]
+    assert status(repo)["head_sha"] is None
+    content = Path(result["report_path"]).read_text()
+    assert "+Round two scope violation" in content and "+value = 3" in content
+    assert "+value = 2" not in content and "Round one rejected" not in content
+    assert first_head not in content
+    blocked = cli(repo, "approve", TASK_ID, "--sha", first_head, succeeds=False)
+    assert "must exactly match" in blocked["error"]
+
+
+def test_worker_tests_allow_concurrent_submit(repo):
+    started = repo / ".babbage/test-started"
+    script = f"from pathlib import Path; import time; Path({str(started)!r}).touch(); time.sleep(6)"
+    worktree = dispatch(repo, test_commands=[f"python3 -c {shlex.quote(script)}"])
+    worker_commit(repo, worktree)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(cli, repo, "gate-worker", TASK_ID)
+        deadline = time.monotonic() + 5
+        while not started.exists():
+            assert not worker.done() and time.monotonic() < deadline
+            time.sleep(0.02)
+        submit(repo, task_id="task-456")
+        assert not worker.done()
+        assert worker.result()["state"] == "IMPLEMENTED"
+
+
+def test_worker_test_timeout_records_gate_error(repo, monkeypatch):
+    monkeypatch.setenv("BABBAGE_TEST_TIMEOUT_SECONDS", "0.1")
+    worktree = dispatch(repo, test_commands=['python3 -c "import time; time.sleep(30)"'])
+    worker_commit(repo, worktree)
+    result = cli(repo, "gate-worker", TASK_ID, succeeds=False)
+    assert result["state"] == "DISPATCHED"
+    assert not result["passed"] and "timed out after 0.1s" in result["feedback"]
+    assert status(repo)["retry_count"] == 1
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        payload, = conn.execute("SELECT payload_json FROM artifacts WHERE stage = 'GATE_ERROR'").fetchone()
+    assert json.loads(payload)["feedback"] == result["feedback"]
