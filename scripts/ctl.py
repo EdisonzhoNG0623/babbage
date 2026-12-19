@@ -50,7 +50,7 @@ def parse_args(argv):
     submit_p.add_argument("--ticket", type=Path, required=True)
     submit_p.add_argument("--batch")
     submit_p.add_argument("--delivery", choices=["local", "pr"])
-    submit_p.add_argument("--review-mode", choices=["auto", "single", "dual"])
+    submit_p.add_argument("--review-mode", type=str.lower, choices=["auto", "single", "dual"])
     submit_p.add_argument("--auto-route", action="store_true")
 
     status_p = commands.add_parser("status")
@@ -102,7 +102,7 @@ def parse_args(argv):
     rc_res = route_sub.add_parser("resolve")
     rc_res.add_argument("--track", default="backend")
     rc_res.add_argument("--kind", default="CODE", choices=["CODE", "SWEEPER", "EXPLORE", "RUNNER"])
-    rc_res.add_argument("--review-mode", default="auto", choices=["auto", "single", "dual"])
+    rc_res.add_argument("--review-mode", type=str.lower, default="auto", choices=["auto", "single", "dual"])
     rc_res.add_argument("--config", type=Path)
     rc_cd = route_sub.add_parser("cooldown")
     rc_cd.add_argument("instance_id")

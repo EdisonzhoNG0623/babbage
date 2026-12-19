@@ -449,6 +449,7 @@ def test_sweeper_auto_route_preserves_explicit_dual_mode(repo, tmp_path, monkeyp
     default = cli(repo, "route", "resolve", "--kind", "SWEEPER")
     assert default["review_mode"] == "single" and len(default["verifiers"]) == 1
     dual = cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "dual")
+    assert cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "DUAL") == dual
     assert dual["review_mode"] == "dual" and len(dual["verifiers"]) == 2
     assert len({dual["worker"]["family"], *(v["family"] for v in dual["verifiers"])}) == 3
 
@@ -456,15 +457,18 @@ def test_sweeper_auto_route_preserves_explicit_dual_mode(repo, tmp_path, monkeyp
     ticket = dict(task_id="sweep", title="Sweep", description="Delete dead code",
                   task_kind="SWEEPER", allowed_paths=["src/*.py"])
     path.write_text(json.dumps(ticket))
-    args = ("submit", "--ticket", str(path), "--auto-route", "--review-mode", "dual")
-    submitted = cli(repo, *args)
+    args = ("submit", "--ticket", str(path), "--auto-route", "--review-mode")
+    for command in (args, ("route", "resolve", "--kind", "SWEEPER", "--review-mode")):
+        error = cli(repo, *command, "Duall", succeeds=False)["error"]
+        assert "--review-mode" in error
+    submitted = cli(repo, *args, "DuAl")
     assert submitted["review_mode"] == "dual" and len(submitted["verifier_models"]) == 2
 
     cli(repo, "route", "cooldown", "codex", "--model", "gpt-5-codex", "--source", "test-quota")
     cli(repo, "route", "cooldown", "antigravity", "--model", "gemini-2.5-pro", "--source", "test-quota")
     ticket["task_id"] = "sweep-short"
     path.write_text(json.dumps(ticket))
-    assert "Need 2 distinct cross-family" in cli(repo, *args, succeeds=False)["error"]
+    assert "Need 2 distinct cross-family" in cli(repo, *args, "dual", succeeds=False)["error"]
     err = cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "dual", succeeds=False)
     assert "Need 2 distinct cross-family" in err["error"]
 
