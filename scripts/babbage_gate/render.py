@@ -85,6 +85,7 @@ def render_worker_prompt(repo_root: Path, task: dict, ticket: TicketSpec) -> Pat
         rules.append("本任务为清扫车（SWEEPER）：严格只删不增（+0 新增行），禁止改文件权限或新增内容。")
     elif ticket.task_kind in {"EXPLORE", "RUNNER"}:
         rules.append(f"本任务为只读/执行模式（{ticket.task_kind}）：严禁修改仓库代码，保持工作区洁净与 HEAD 不变，head_sha 填当前 base_sha。")
+        rules.append("执行 Python 测试时设置 `PYTHONDONTWRITEBYTECODE=1`，运行 pytest 时用 `-o cache_dir=<工作区外的临时目录>`，测试结束后清理这次创建的临时目录。")
     else:
         rules.append("在当前 Worktree 完成改动，运行测试并执行 `git commit`。提交后确认工作区洁净。")
     if ticket.visual_evidence:

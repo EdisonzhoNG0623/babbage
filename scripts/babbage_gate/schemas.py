@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from typing import Any
 
@@ -200,8 +200,13 @@ class TicketSpec:
         return [self.verifier_model] if self.verifier_model else []
 
     @classmethod
-    def model_validate(cls, data: Any) -> "TicketSpec":
+    def model_validate(cls, data: Any, *, reject_unknown: bool = False) -> "TicketSpec":
         obj = _require_mapping(data, "TicketSpec")
+        if reject_unknown:
+            unknown = sorted(obj.keys() - {item.name for item in fields(cls)})
+            if unknown:
+                names = ", ".join(unknown)
+                raise ValueError(f"Unknown TicketSpec field(s): {names}. Use blocked_by for task dependencies.")
         task_kind = _require_str(obj, "task_kind", default="CODE").upper()
         return cls(
             task_id=_require_str(obj, "task_id", non_empty=True),

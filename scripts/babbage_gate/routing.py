@@ -384,7 +384,7 @@ def resolve_route(
             "skipped_cooling": skipped,
         }
 
-    if kind == "SWEEPER":
+    if kind == "SWEEPER" and review_mode != "dual":
         sv_candidates = _find_slot(slots, "Sweeper Verifier") or _find_slot(slots, "Review Primary 1") or []
         verifier, v_skipped = _pick_healthy(_rotate(sv_candidates, rotation), statuses, forbidden_families={worker["family"]})
         skipped.extend(v_skipped)
@@ -403,7 +403,10 @@ def resolve_route(
     needed = 2 if eff_mode == "dual" else 1
 
     review_pool: list[dict[str, Any]] = []
-    for slot_name in ("Review Primary 1", "Review Primary 2", "Review Fallback"):
+    review_slots = ("Review Primary 1", "Review Primary 2", "Review Fallback")
+    if kind == "SWEEPER":
+        review_slots = ("Sweeper Verifier", *review_slots)
+    for slot_name in review_slots:
         entries = _find_slot(slots, slot_name)
         if entries:
             review_pool.extend(_rotate(entries, rotation))

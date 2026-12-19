@@ -151,7 +151,7 @@ fi
 "$CTL" --repo "$PWD" abort auth-expiry</pre></div>
 <p>用 <code>forge create-pr</code> 登记并发布验证过的提交。PR 目标、分支和 SHA 会再次核对。显式选本地交付时，合并前还会核对目标仓工作区。</p></details>
 <details><summary>工单 JSON 示例与模型家族</summary>
-<p>平时由技能整理工单。手动提交时，把下面的示例保存为 <code>.babbage/inbox/ticket.json</code>。同一个工单号只能提交一次。</p>
+<p>平时由技能整理工单。手动提交时，把下面的示例保存为 <code>.babbage/inbox/ticket.json</code>。同一个工单号只能提交一次。依赖填在 <code>blocked_by</code>，值为前置工单 ID 列表。提交时遇到未知字段会报错。</p>
 <div class="box"><div class="bar">TicketSpec<button class="copy" data-copy="ticket">复制 JSON</button></div>
 <pre id="ticket">{
   "task_id": "auth-expiry",
@@ -165,7 +165,7 @@ fi
   "test_commands": ["pytest -q tests/test_auth.py"],
   "max_retries": 2
 }</pre></div>
-<p>脚本按模型名前缀识别家族。Claude 属于 Anthropic，GPT、o1、o3、o4 和 Codex 属于 OpenAI，Gemini 属于 Google，DeepSeek 自成一族，Qwen 属于阿里。无法识别的模型会在预检时被拦下。</p>
+<p>脚本按模型名前缀识别家族。Claude 属于 Anthropic，GPT、o1、o3、o4 和 Codex 属于 OpenAI，Gemini 属于 Google，DeepSeek 自成一族，Qwen 属于阿里。无法识别的模型会在预检时被拦下。清扫工单自动路由默认单审，显式选择 <code>--review-mode dual</code> 时，Worker 和两位审查员须来自三个模型家族，否则路由失败。</p>
 <p>最多可重试 0 到 5 次，默认 2 次。每条测试命令默认最多执行 300 秒，可用 <code>BABBAGE_TEST_TIMEOUT_SECONDS</code> 设置正数秒数。测试命令由本机 Shell 执行，请先核对内容。</p>
 </details>
 <details><summary>常用命令</summary>

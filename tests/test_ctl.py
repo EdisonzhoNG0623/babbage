@@ -337,6 +337,45 @@ def test_runner_cannot_complete_with_failed_tests(repo):
     assert worktree.exists()
 
 
+@pytest.mark.parametrize(("kind", "command"), [
+    ("RUNNER", "python3 -m pytest -q"),
+    ("EXPLORE", "pytest -q"),
+])
+def test_read_only_worker_isolates_pytest_cache(repo, kind, command):
+    (repo / "test_smoke.py").write_text("def test_smoke(cache):\n    cache.set('test/ok', True)\n    assert cache.get('test/ok', False)\n")
+    with (repo / ".gitignore").open("a") as ignore:
+        ignore.write(".pytest_cache/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Add pytest smoke test")
+    worktree = dispatch(repo, task_kind=kind, allowed_paths=[], test_commands=[command])
+    launch = cli(repo, "next", TASK_ID)
+    prompt = Path(launch["payload"]["prompt_path"]).read_text()
+    assert "PYTHONDONTWRITEBYTECODE=1" in prompt
+    assert "-o cache_dir=" in prompt
+    handoff(repo, "worker", head_sha=git(worktree, "rev-parse", "HEAD"), summary="Done", changed_files=[])
+    result = cli(repo, "gate-worker", TASK_ID)
+    assert result["state"] == "COMPLETED" and status(repo)["retry_count"] == 0
+    assert not list((repo / ".babbage").glob("pytest-*"))
+
+
+def test_submit_rejects_unknown_fields_without_rejecting_legacy_tickets(repo):
+    submit(repo)
+    ticket_path = repo / ".babbage/inbox/ticket.json"
+    old_ticket = json.loads(ticket_path.read_text())
+    old_ticket["depends_on"] = ["missing"]
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        conn.execute("UPDATE tasks SET ticket_json=? WHERE task_id=?", (json.dumps(old_ticket), TASK_ID))
+    assert cli(repo, "next", TASK_ID)["action"] == "RUN_PREFLIGHT"
+
+    old_ticket["task_id"] = "new-ticket"
+    old_ticket["unrecognized"] = True
+    ticket_path.write_text(json.dumps(old_ticket))
+    error = cli(repo, "submit", "--ticket", str(ticket_path), succeeds=False)["error"]
+    assert "depends_on, unrecognized" in error and "blocked_by" in error
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
+
+
 def test_worker_escalation_after_verifier_reject_uses_current_diff(repo):
     worktree = dispatch(repo, max_retries=1)
     first_head = reviewing(repo, worktree)
@@ -395,7 +434,40 @@ def test_stdlib_only_no_pydantic_dependency():
     assert "pydantic" not in source
 
 
+def test_sweeper_auto_route_preserves_explicit_dual_mode(repo, tmp_path, monkeypatch):
+    # state_path also searches the home directory for an existing cooldown ledger.
+    for key in ("HOME", "USERPROFILE", "LOCALAPPDATA"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    cli(repo, "route", "import-md", "--path", str(PROJECT / "babbage/docs/routing.example.md"))
+    default = cli(repo, "route", "resolve", "--kind", "SWEEPER")
+    assert default["review_mode"] == "single" and len(default["verifiers"]) == 1
+    dual = cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "dual")
+    assert dual["review_mode"] == "dual" and len(dual["verifiers"]) == 2
+    assert len({dual["worker"]["family"], *(v["family"] for v in dual["verifiers"])}) == 3
+
+    path = repo / ".babbage/inbox/sweep.json"
+    ticket = dict(task_id="sweep", title="Sweep", description="Delete dead code",
+                  task_kind="SWEEPER", allowed_paths=["src/*.py"])
+    path.write_text(json.dumps(ticket))
+    args = ("submit", "--ticket", str(path), "--auto-route", "--review-mode", "dual")
+    submitted = cli(repo, *args)
+    assert submitted["review_mode"] == "dual" and len(submitted["verifier_models"]) == 2
+
+    cli(repo, "route", "cooldown", "codex", "--model", "gpt-5-codex", "--source", "test-quota")
+    cli(repo, "route", "cooldown", "antigravity", "--model", "gemini-2.5-pro", "--source", "test-quota")
+    ticket["task_id"] = "sweep-short"
+    path.write_text(json.dumps(ticket))
+    assert "Need 2 distinct cross-family" in cli(repo, *args, succeeds=False)["error"]
+    err = cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "dual", succeeds=False)
+    assert "Need 2 distinct cross-family" in err["error"]
+
+
 def test_routing_import_md_cooldown_failover_and_auto_route(repo, tmp_path, monkeypatch):
+    # state_path also searches the home directory for an existing cooldown ledger.
+    for key in ("HOME", "USERPROFILE", "LOCALAPPDATA"):
+        monkeypatch.setenv(key, str(tmp_path))
     cfg_dir = tmp_path / "xdg-cfg"
     state_dir = tmp_path / "xdg-state"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_dir))

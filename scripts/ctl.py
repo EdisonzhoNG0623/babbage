@@ -9,12 +9,14 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from babbage_gate import db, forge, git_ops, render, routing
@@ -528,10 +530,14 @@ def next_action(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
     return task_result(task, action=action, payload=payload)
 
 
-def run_test_command(command: str, path: Path, timeout: float) -> None:
+def run_test_command(command: str, path: Path, timeout: float, *, pytest_cache: str | None = None) -> None:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if pytest_cache:
+        override = shlex.quote(f"cache_dir={pytest_cache}")
+        env["PYTEST_ADDOPTS"] = f'{env.get("PYTEST_ADDOPTS", "")} -o {override}'
     with subprocess.Popen(
         command, shell=True, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, errors="replace", env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        text=True, errors="replace", env=env,
         start_new_session=os.name == "posix",
     ) as process:
         try:
@@ -569,13 +575,15 @@ def _stitch_visual(repo: Path, task_id: str, before_str: str, after_str: str) ->
 
 
 def verify_tests_and_head(ticket: TicketSpec, path: Path, repo: Path, task: dict, actual_head: str) -> None:
+    read_only = ticket.task_kind in {"EXPLORE", "RUNNER"}
     if ticket.test_commands:
         timeout = float(os.environ.get("BABBAGE_TEST_TIMEOUT_SECONDS", "300"))
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("BABBAGE_TEST_TIMEOUT_SECONDS must be a positive finite number")
-        for command in ticket.test_commands:
-            run_test_command(command, path, timeout)
-    read_only = ticket.task_kind in {"EXPLORE", "RUNNER"}
+        cache = TemporaryDirectory(dir=repo / ".babbage", prefix="pytest-") if read_only else nullcontext()
+        with cache as pytest_cache:
+            for command in ticket.test_commands:
+                run_test_command(command, path, timeout, pytest_cache=pytest_cache)
     require_clean(path, include_ignored=read_only)
     if git_ops.get_head_sha(path) != actual_head or git_ops.branch_head(repo, task["branch_name"]) != actual_head:
         raise ValueError("Worktree HEAD and task branch must match the validated commit")
@@ -1177,6 +1185,8 @@ def run(args) -> dict:
 
         if args.command == "submit":
             raw_obj = json.loads(args.ticket.read_text(encoding="utf-8"))
+            if not isinstance(raw_obj, dict):
+                raise ValueError("TicketSpec must be a JSON object")
             if args.batch:
                 raw_obj["batch_id"] = args.batch
             if args.delivery:
@@ -1187,7 +1197,7 @@ def run(args) -> dict:
             raw_obj.setdefault("delivery_mode", "pr")
             if str(raw_obj.get("task_kind", "CODE")).upper() == "CODE":
                 raw_obj.setdefault("review_mode", "dual")
-            ticket = TicketSpec.model_validate(raw_obj)
+            ticket = TicketSpec.model_validate(raw_obj, reject_unknown=True)
             with db.write_transaction(conn):
                 resolved = None
                 if args.auto_route or not ticket.worker_model or (ticket.task_kind in {"CODE", "SWEEPER"} and not ticket.effective_verifiers()):
