@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from .schemas import get_model_family
+from .schemas import REVIEW_MODES, get_model_family
 
 
 VALID_REVIEW_MODES = frozenset({"standard-dual", "degraded-single"})
@@ -361,6 +361,9 @@ def resolve_route(
     all_instances = [e["instance_id"] for entries in slots.values() for e in entries]
     statuses = cooldown_status(all_instances)
     kind = task_kind.upper()
+    mode = review_mode.lower()
+    if mode not in REVIEW_MODES:
+        raise ValueError(f"Invalid review_mode: {review_mode!r}")
 
     if kind == "SWEEPER":
         worker_candidates = _find_slot(slots, "Sweeper") or []
@@ -384,7 +387,7 @@ def resolve_route(
             "skipped_cooling": skipped,
         }
 
-    if kind == "SWEEPER" and review_mode != "dual":
+    if kind == "SWEEPER" and mode != "dual":
         sv_candidates = _find_slot(slots, "Sweeper Verifier") or _find_slot(slots, "Review Primary 1") or []
         verifier, v_skipped = _pick_healthy(_rotate(sv_candidates, rotation), statuses, forbidden_families={worker["family"]})
         skipped.extend(v_skipped)
@@ -397,7 +400,7 @@ def resolve_route(
             "skipped_cooling": list(dict.fromkeys(skipped)),
         }
 
-    eff_mode = review_mode
+    eff_mode = mode
     if eff_mode == "auto":
         eff_mode = "dual" if config.get("review_mode") == "standard-dual" else "single"
     needed = 2 if eff_mode == "dual" else 1

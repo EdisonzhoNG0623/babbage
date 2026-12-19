@@ -372,6 +372,11 @@ def test_submit_rejects_unknown_fields_without_rejecting_legacy_tickets(repo):
     ticket_path.write_text(json.dumps(old_ticket))
     error = cli(repo, "submit", "--ticket", str(ticket_path), succeeds=False)["error"]
     assert "depends_on, unrecognized" in error and "blocked_by" in error
+
+    del old_ticket["depends_on"]
+    ticket_path.write_text(json.dumps(old_ticket))
+    non_dep_error = cli(repo, "submit", "--ticket", str(ticket_path), succeeds=False)["error"]
+    assert non_dep_error == "Unknown TicketSpec field(s): unrecognized."
     with sqlite3.connect(repo / ".babbage/state.db") as conn:
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
 
@@ -462,6 +467,14 @@ def test_sweeper_auto_route_preserves_explicit_dual_mode(repo, tmp_path, monkeyp
     assert "Need 2 distinct cross-family" in cli(repo, *args, succeeds=False)["error"]
     err = cli(repo, "route", "resolve", "--kind", "SWEEPER", "--review-mode", "dual", succeeds=False)
     assert "Need 2 distinct cross-family" in err["error"]
+
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import routing
+    cfg = routing.load_routing_config()
+    with pytest.raises(ValueError, match="Need 2 distinct cross-family"):
+        routing.resolve_route(cfg, track="backend", task_kind="SWEEPER", review_mode="DUAL")
+    with pytest.raises(ValueError, match="Invalid review_mode"):
+        routing.resolve_route(cfg, track="backend", task_kind="SWEEPER", review_mode="invalid")
 
 
 def test_routing_import_md_cooldown_failover_and_auto_route(repo, tmp_path, monkeypatch):

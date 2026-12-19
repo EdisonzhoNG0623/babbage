@@ -206,7 +206,14 @@ class TicketSpec:
             unknown = sorted(obj.keys() - {item.name for item in fields(cls)})
             if unknown:
                 names = ", ".join(unknown)
-                raise ValueError(f"Unknown TicketSpec field(s): {names}. Use blocked_by for task dependencies.")
+                msg = f"Unknown TicketSpec field(s): {names}."
+                if any(
+                    name.lower() in {"depends_on", "depend_on", "dependencies", "dependency", "deps", "requires"}
+                    or name.lower().startswith("blocked_by")
+                    for name in unknown
+                ):
+                    msg += " Use blocked_by for task dependencies."
+                raise ValueError(msg)
         task_kind = _require_str(obj, "task_kind", default="CODE").upper()
         return cls(
             task_id=_require_str(obj, "task_id", non_empty=True),
