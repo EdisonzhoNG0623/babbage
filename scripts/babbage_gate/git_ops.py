@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,6 +72,33 @@ def remove_worktree(repo_root: Path, worktree_path: str | None, branch_name: str
         git(repo_root, "branch", "-D", branch_name)
 
 
+def remove_read_only_worktree(repo_root: Path, path: Path, branch: str, expected_sha: str) -> None:
+    if branch != f"babbage/{path.name}":
+        raise ValueError(f"Invalid task branch: {branch}")
+    entries = git(repo_root, "worktree", "list", "--porcelain", "-z")
+    records = [record.split("\0") for record in entries.strip("\0").split("\0\0")]
+    branch_ref = f"refs/heads/{branch}"
+    if branch_head(repo_root, branch) not in {None, expected_sha}:
+        raise ValueError(f"Task branch has moved: {branch}")
+    for record in records:
+        if f"worktree {path}" in record:
+            if f"branch {branch_ref}" not in record or f"HEAD {expected_sha}" not in record:
+                raise ValueError(f"Task worktree has moved: {path}")
+            if path.exists() and git(path, "status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"):
+                raise ValueError(f"Task worktree contains changes: {path}")
+            git(repo_root, "worktree", "remove", str(path))
+            break
+    else:
+        if path.exists():
+            raise ValueError(f"Task worktree is no longer registered: {path}")
+
+    if branch_head(repo_root, branch) is not None:
+        entries = git(repo_root, "worktree", "list", "--porcelain", "-z")
+        if f"branch {branch_ref}" in entries.split("\0"):
+            raise ValueError(f"Task branch is checked out: {branch}")
+        git(repo_root, "update-ref", "--no-deref", "-d", branch_ref, expected_sha)
+
+
 def get_changed_files(worktree_path: Path, base_sha: str, head_sha: str) -> list[str]:
     # Report both ends of a rename so a move cannot hide a disallowed deletion.
     output = git(worktree_path, "diff", "--name-only", "--no-renames", "-z", f"{base_sha}..{head_sha}")
@@ -125,6 +153,14 @@ def is_deletion_only(worktree_path: Path, base_sha: str, head_sha: str) -> bool:
     return True
 
 
+def _normalize_pattern(pattern: str) -> str:
+    cleaned = pattern.replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = re.sub(r"/+", "/", cleaned)
+    return cleaned.rstrip("/")
+
+
 def _pattern_prefix(pattern: str) -> str:
     for idx, ch in enumerate(pattern):
         if ch in "*?[":
@@ -132,18 +168,38 @@ def _pattern_prefix(pattern: str) -> str:
     return pattern
 
 
+def _dir_matches_glob(directory: str, glob_pattern: str) -> bool:
+    dir_parts = directory.split("/")
+    glob_parts = glob_pattern.split("/")
+    if len(dir_parts) < len(glob_parts):
+        return all(fnmatch.fnmatch(ds, gs) for ds, gs in zip(dir_parts, glob_parts))
+    return False
+
+
 def paths_overlap(paths_a: list[str], paths_b: list[str]) -> bool:
-    for a in paths_a:
+    for raw_a in paths_a:
+        a = _normalize_pattern(raw_a)
         pa = _pattern_prefix(a)
-        for b in paths_b:
+        a_is_glob = pa != a
+        for raw_b in paths_b:
+            b = _normalize_pattern(raw_b)
+            if not a or a == "." or not b or b == ".":
+                return True
             pb = _pattern_prefix(b)
-            if pa != a and pb != b:
+            b_is_glob = pb != b
+            if a == b or fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
+                return True
+            if a_is_glob and b_is_glob:
                 # Two globs may intersect without matching each other's text.
                 # Preserve the slash in src/* so it cannot block src2/*.
                 if pa.startswith(pb) or pb.startswith(pa):
                     return True
-            elif fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
-                return True
+            elif not a_is_glob and b_is_glob:
+                if _dir_matches_glob(a, b) or a.startswith(pb + "/"):
+                    return True
+            elif a_is_glob and not b_is_glob:
+                if _dir_matches_glob(b, a) or b.startswith(pa + "/"):
+                    return True
             if pa.startswith(pb + "/") or pb.startswith(pa + "/"):
                 return True
     return False

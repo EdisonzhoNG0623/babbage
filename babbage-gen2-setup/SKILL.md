@@ -5,7 +5,7 @@ description: Configure Gen2 model routing, cooldown pools and forge settings.
 
 # Babbage Gen2 Setup
 
-固定使用 `CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"`。
+按 [Gen2 入口](../babbage-gen2/SKILL.md) 设置 `CTL`。
 
 1. **导入或核对路由表**
    - Gen2 优先读取 `~/.config/babbage/routing.json`。首次使用且没有 JSON 时，可用 `"$CTL" route import-md` 导入原版

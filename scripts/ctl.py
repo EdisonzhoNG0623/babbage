@@ -223,6 +223,21 @@ def operation_lock(runtime: Path, name: str):
         yield
 
 
+def batch_lock_name(batch_id: str) -> str:
+    return f"batch-{hashlib.sha256(batch_id.encode()).hexdigest()}"
+
+
+@contextmanager
+def batch_delivery(conn, repo: Path, task: dict):
+    batch_id = task["batch_id"]
+    if batch_id:
+        with operation_lock(repo / ".babbage", batch_lock_name(batch_id)):
+            check_batch_policy(conn, task)
+            yield
+    else:
+        yield
+
+
 @contextmanager
 def task_update(conn, task: dict):
     with db.write_transaction(conn):
@@ -314,6 +329,7 @@ def preflight(conn, repo: Path, task: dict) -> dict:
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         feedback = error_message(exc)
         with task_update(conn, task):
+            check_batch_policy(conn, task, admission=True)
             task = db.transition_state(
                 conn, task["task_id"], State.ABORTED, base_sha=base_sha,
                 escalation_reason="SAME_MODEL_FAMILY" if feedback == "SAME_MODEL_FAMILY" else "PREFLIGHT_FAILED",
@@ -323,13 +339,14 @@ def preflight(conn, repo: Path, task: dict) -> dict:
         return task_result(task, ok=False, error=feedback, worktree_path=None, branch_name=None, base_sha=base_sha)
     try:
         with task_update(conn, task):
+            check_batch_policy(conn, task, admission=True)
             task = db.transition_state(
                 conn, task["task_id"], State.DISPATCHED,
                 worktree_path=str(path), branch_name=branch, base_sha=base_sha,
             )
             db.record_run(conn, task["task_id"], "preflight", task["worker_model"] or "-", "DISPATCHED")
     except Exception:
-        git_ops.remove_worktree(repo, str(path), branch)
+        git_ops.remove_read_only_worktree(repo, path, branch, base_sha)
         raise
     return task_result(task, worktree_path=str(path), branch_name=branch, base_sha=base_sha)
 
@@ -504,6 +521,8 @@ def next_action(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         }
         if task.get("pr_url"):
             payload["pr_url"] = task["pr_url"]
+    elif state == State.COMPLETED and task["cleanup_pending"]:
+        action = "RETRY_WORKER_CLEANUP"
     else:
         action = "STOP"
     return task_result(task, action=action, payload=payload)
@@ -600,7 +619,21 @@ def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> d
     return {**output.model_dump(), "head_sha": actual_head, "changed_files": changed_files}
 
 
+def finish_read_only_worker(conn, repo: Path, task: dict, stage: str) -> dict:
+    report = db.get_latest_artifact(conn, task["task_id"], stage)
+    if task["cleanup_pending"]:
+        path = worktree_path(repo, task)
+        git_ops.remove_read_only_worktree(repo, path, task["branch_name"], task["base_sha"])
+        with task_update(conn, task):
+            task = db.update_task_fields(conn, task["task_id"], worktree_path=None, branch_name=None, cleanup_pending=0)
+    return task_result(task, passed=True, report=report)
+
+
 def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
+    read_only = ticket.task_kind in {"EXPLORE", "RUNNER"}
+    stage = "EXPLORE_REPORT" if ticket.task_kind == "EXPLORE" else "RUNNER_REPORT"
+    if read_only and task["state"] == State.COMPLETED:
+        return finish_read_only_worker(conn, repo, task, stage)
     require_state(task, State.DISPATCHED)
     handoff = render.inbox_path(repo, ticket.task_id, "worker")
     try:
@@ -627,15 +660,13 @@ def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
             extra["report_path"] = str(review_card(conn, repo, task, ticket))
         return task_result(task, ok=False, error=feedback, passed=False, escalated=escalated, feedback=feedback, **extra)
 
-    if ticket.task_kind in {"EXPLORE", "RUNNER"}:
-        stage = "EXPLORE_REPORT" if ticket.task_kind == "EXPLORE" else "RUNNER_REPORT"
+    if read_only:
         with task_update(conn, task):
             db.save_artifact(conn, ticket.task_id, stage, output)
             db.record_run(conn, ticket.task_id, ticket.task_kind.lower(), task["worker_model"], "COMPLETED")
-            git_ops.remove_worktree(repo, str(require_worktree(repo, task)), task["branch_name"])
-            task = db.transition_state(conn, ticket.task_id, State.COMPLETED, last_feedback=None)
-        handoff.unlink()
-        return task_result(task, passed=True, report=output)
+            task = db.transition_state(conn, ticket.task_id, State.COMPLETED, last_feedback=None, cleanup_pending=1)
+        handoff.unlink(missing_ok=True)
+        return finish_read_only_worker(conn, repo, task, stage)
 
     with task_update(conn, task):
         db.save_artifact(conn, ticket.task_id, "WORKER_OUTPUT", output)
@@ -792,7 +823,8 @@ def approve(conn, repo: Path, task: dict, sha: str, *, pr_number: int | None = N
             ci = forge.get_commit_status(cfg, sha)
             if not ci["total"] or ci["state"] != "success":
                 raise ValueError(f"CI checks for {sha} are not green: state={ci['state']}")
-        merge_info = forge.merge_pr(cfg, pr_num, **target, method=merge_method)
+        with batch_delivery(conn, repo, task):
+            merge_info = forge.merge_pr(cfg, pr_num, **target, method=merge_method)
         git_ops.remove_worktree(repo, str(path), branch)
         with task_update(conn, task):
             task = db.transition_state(conn, task["task_id"], State.MERGED)
@@ -805,7 +837,8 @@ def approve(conn, repo: Path, task: dict, sha: str, *, pr_number: int | None = N
     else:
         if branch_sha is None or not path.exists():
             raise ValueError("Validated worktree or branch is missing")
-        merged_sha = git_ops.merge_branch(repo, sha)
+        with batch_delivery(conn, repo, task):
+            merged_sha = git_ops.merge_branch(repo, sha)
     git_ops.remove_worktree(repo, str(path), branch)
     with task_update(conn, task):
         task = db.transition_state(conn, task["task_id"], State.MERGED)
@@ -857,8 +890,10 @@ def next_batch(conn, repo: Path, *, batch_id: str | None = None, max_concurrency
     blocked: list[dict[str, Any]] = []
     skipped_collision: list[str] = []
 
-    for t in active_tasks if not braked else []:
-        if batches.get(t["batch_id"], {}).get("state") == "BRAKED":
+    for t in tasks:
+        if not t["cleanup_pending"] and (
+            t["state"] not in active_states or batches.get(t["batch_id"], {}).get("state") == "BRAKED"
+        ):
             continue
         ticket = TicketSpec.model_validate_json(t["ticket_json"])
         try:
@@ -955,7 +990,7 @@ def run_forge(args, repo: Path, db_path: Path | None) -> dict:
             raise ValueError("Missing state database. Run init first.")
         with db.open_db(db_path) as conn:
             task = db.get_task(conn, args.task_id)
-            with operation_lock(db_path.parent, f"task-{task['task_id']}"), db.write_transaction(conn):
+            with operation_lock(db_path.parent, f"task-{task['task_id']}"):
                 task = db.get_task(conn, args.task_id)
                 require_state(task, State.AWAITING_HUMAN)
                 ticket = TicketSpec.model_validate_json(task["ticket_json"])
@@ -989,7 +1024,8 @@ def run_forge(args, repo: Path, db_path: Path | None) -> dict:
                     raise ValueError("Task branch moved since validation")
                 if not args.no_push:
                     forge.verify_push_destination(cfg, repo)
-                    git_ops.push_branch(repo, branch, sha)
+                    with batch_delivery(conn, repo, task):
+                        git_ops.push_branch(repo, branch, sha)
                 if git_ops.remote_branch_head(repo, branch) != sha:
                     raise ValueError("Remote branch does not match validated SHA")
                 legacy_url = task["pr_url"]
@@ -1001,13 +1037,14 @@ def run_forge(args, repo: Path, db_path: Path | None) -> dict:
                 else:
                     number = forge.find_publication(cfg, marker)
                     if number is None:
-                        try:
-                            created = forge.create_pr(cfg, title=ticket.title, body=body, head=branch, base=base)
-                            number = created["number"]
-                        except (ValueError, OSError):
-                            number = forge.find_publication(cfg, marker)
-                            if number is None:
-                                raise
+                        with batch_delivery(conn, repo, task):
+                            try:
+                                created = forge.create_pr(cfg, title=ticket.title, body=body, head=branch, base=base)
+                                number = created["number"]
+                            except (ValueError, OSError):
+                                number = forge.find_publication(cfg, marker)
+                                if number is None:
+                                    raise
                 if type(number) is not int or number < 1:
                     raise ValueError("Forge did not return a PR number")
                 pr = forge.get_pr(cfg, number)
@@ -1016,10 +1053,11 @@ def run_forge(args, repo: Path, db_path: Path | None) -> dict:
                     raise ValueError("Recorded PR URL does not match forge result")
                 if not legacy_url and marker not in pr["body"].splitlines():
                     raise ValueError("Remote PR body is missing the publication marker")
-                db.update_task_fields(
-                    conn, task["task_id"], pr_url=pr["url"],
-                    pr_identity_json=json.dumps({"number": number, "api_base": cfg.api_base, "slug": cfg.slug, "base": base}),
-                )
+                with task_update(conn, task):
+                    db.update_task_fields(
+                        conn, task["task_id"], pr_url=pr["url"],
+                        pr_identity_json=json.dumps({"number": number, "api_base": cfg.api_base, "slug": cfg.slug, "base": base}),
+                    )
                 return {"ok": True, "task_id": task["task_id"], "pr": pr}
     raise ValueError(f"Unknown forge subcommand: {cmd}")
 
@@ -1112,16 +1150,16 @@ def run(args) -> dict:
                 return {"ok": True, "batch": db.get_batch(conn, args.batch_id)} if args.batch_id else {
                     "ok": True, "batches": db.list_batches(conn),
                 }
-            with db.write_transaction(conn):
-                if bcmd == "create":
+            if bcmd == "create":
+                with db.write_transaction(conn):
                     return {"ok": True, "batch": db.create_batch(
                         conn, args.batch_id, max_concurrency=args.max_concurrency,
                         pr_only=args.pr_only, target_base=args.base,
                     )}
-                if bcmd == "brake":
-                    return {"ok": True, "batch": db.update_batch(conn, args.batch_id, state="BRAKED")}
-                if bcmd == "resume":
-                    return {"ok": True, "batch": db.update_batch(conn, args.batch_id, state="ACTIVE")}
+            if bcmd in {"brake", "resume"}:
+                with operation_lock(db_path.parent, batch_lock_name(args.batch_id)), db.write_transaction(conn):
+                    state = "BRAKED" if bcmd == "brake" else "ACTIVE"
+                    return {"ok": True, "batch": db.update_batch(conn, args.batch_id, state=state)}
             raise ValueError(f"Unknown batch subcommand: {bcmd}")
 
         if args.command == "next-batch":
@@ -1135,10 +1173,9 @@ def run(args) -> dict:
                 raw_obj["delivery_mode"] = args.delivery
             if args.review_mode:
                 raw_obj["review_mode"] = args.review_mode
-            legacy = "verifier_model" in raw_obj and "verifier_models" not in raw_obj and not args.auto_route
             default_delivery = "delivery_mode" not in raw_obj
-            raw_obj.setdefault("delivery_mode", "local" if legacy else "pr")
-            if not legacy and str(raw_obj.get("task_kind", "CODE")).upper() == "CODE":
+            raw_obj.setdefault("delivery_mode", "pr")
+            if str(raw_obj.get("task_kind", "CODE")).upper() == "CODE":
                 raw_obj.setdefault("review_mode", "dual")
             ticket = TicketSpec.model_validate(raw_obj)
             with db.write_transaction(conn):
@@ -1177,15 +1214,14 @@ def run(args) -> dict:
         with operation_lock(db_path.parent, f"task-{task['task_id']}"):
             task = db.get_task(conn, args.task_id)
             if args.command == "preflight":
-                with db.write_transaction(conn):
-                    return preflight(conn, repo, task)
+                with operation_lock(db_path.parent, "admit"):
+                    return preflight(conn, repo, db.get_task(conn, args.task_id))
             if args.command == "approve":
                 with operation_lock(db_path.parent, "approve"):
-                    with db.write_transaction(conn):
-                        return approve(
-                            conn, repo, task, args.sha,
-                            pr_number=args.pr_number, merge_method=args.merge_method,
-                        )
+                    return approve(
+                        conn, repo, db.get_task(conn, args.task_id), args.sha,
+                        pr_number=args.pr_number, merge_method=args.merge_method,
+                    )
             if args.command == "execution":
                 return record_execution(conn, repo, task, args)
             if args.command == "abort":

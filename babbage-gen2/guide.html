@@ -137,7 +137,13 @@ footer {border-top:1px solid var(--line);margin-top:20px;padding-top:14px;font-s
 <details><summary>本机命令与审批卡位置</summary>
 <p>在目标仓根目录打开终端。下面的 <code>auth-expiry</code> 是示例工单号，使用时换成实际编号。</p>
 <div class="box"><div class="bar">查看进度<button class="copy" data-copy="commands">复制命令</button></div>
-<pre id="commands">CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"
+<p>命令从已注册的 Gen2 技能链接查找安装目录。若安装时自定义了技能目录，请设置 <code>BABBAGE_GEN2_SKILLS_DIR</code>，或直接设置 <code>BABBAGE_GEN2_INSTALL_DIR</code>。</p>
+<pre id="commands">GEN2_SKILL="${BABBAGE_GEN2_SKILLS_DIR:-$HOME/.agents/skills}/babbage-gen2"
+if [ -n "${BABBAGE_GEN2_INSTALL_DIR:-}" ]; then
+  CTL="$BABBAGE_GEN2_INSTALL_DIR/bin/babbage-gen2-ctl"
+else
+  CTL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True).parent / "bin/babbage-gen2-ctl")' "$GEN2_SKILL")"
+fi
 "$CTL" --repo "$PWD" status
 "$CTL" --repo "$PWD" status auth-expiry</pre></div>
 <p>审批卡在 <code>.babbage/reports/auth-expiry.html</code>。本机独立安装时，用上面的 CTL 调用门禁。下面两条命令二选一，合并前请替换 SHA。</p>

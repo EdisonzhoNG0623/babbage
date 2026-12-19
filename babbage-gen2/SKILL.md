@@ -6,11 +6,10 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
 # Babbage Gen2 Dispatch
 
 你只负责调度与传话，**严禁自行决定工作流步骤、严禁绕过 `ctl.py` 直接改代码或合并分支/PR**。
-本套件零第三方依赖，固定用系统 Python 3.11+ 通过封装命令运行：
-
-```bash
-CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"
-```
+用系统 Python 3.11+ 通过封装命令运行。若已设置 `BABBAGE_GEN2_INSTALL_DIR`，
+则用该目录下的 `bin/babbage-gen2-ctl`。
+否则解析当前加载的 `SKILL.md` 绝对路径及其符号链接，取真实文件的上两级目录作为安装根，
+再将其中的 `bin/babbage-gen2-ctl` 设为 `CTL`。
 
 所有命令均在子命令前加 `--repo <目标仓绝对路径>`。默认交付模式为 PR（支持 GitHub 与 Gitea），默认审查为跨基座族双审。
 
@@ -37,6 +36,8 @@ CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"
    - **`AWAIT_HUMAN_APPROVAL`**：停止自动推进。若 `payload.approve_cmd` 为空，只报告拦截原因和卡片路径。
      其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>` 并核查
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**
+   - **`RETRY_WORKER_CLEANUP`**：运行 `gate-worker <task_id>` 重试已完成任务的清理。
+     若发现工作区或分支已改动，保留现场并汇报错误。
    - **`STOP`**：汇报最终状态结束。
 
 ## T3 调度记录

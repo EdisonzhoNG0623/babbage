@@ -74,6 +74,8 @@ def submit(repo, **overrides):
         "description": "Set the value to 2.",
         "worker_model": "mock-a-worker",
         "verifier_model": "mock-b-verifier",
+        "delivery_mode": "local",
+        "review_mode": "single",
         "allowed_paths": ["src/*.py"],
         "test_commands": [],
         **overrides,
@@ -281,6 +283,30 @@ def test_rejected_validated_sha_cannot_be_approved(repo):
     assert "Escalated" in cli(repo, "approve", TASK_ID, "--sha", head, succeeds=False)["error"]
     assert cli(repo, "next", TASK_ID)["payload"]["approve_cmd"] is None
     assert worktree.exists()
+
+
+
+def test_preflight_leaves_pending_when_batch_brakes_during_worktree_creation(repo, monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    import ctl
+
+    cli(repo, "batch", "create", "release")
+    submit(repo, batch_id="release")
+    create_worktree = ctl.git_ops.create_worktree
+
+    def brake_during_creation(*args):
+        path, branch = create_worktree(*args)
+        cli(repo, "batch", "brake", "release")
+        return path, branch
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ctl.git_ops, "create_worktree", brake_during_creation)
+        assert ctl.main(["--repo", str(repo), "preflight", TASK_ID]) == 1
+    assert cli(repo, "status", TASK_ID)["task"]["state"] == "PENDING"
+    assert not (repo / ".babbage/worktrees" / TASK_ID).exists()
+    assert not git(repo, "branch", "--list", f"babbage/{TASK_ID}")
+    cli(repo, "batch", "resume", "release")
+    assert cli(repo, "preflight", TASK_ID)["state"] == "DISPATCHED"
 
 
 @pytest.mark.parametrize("kind", ["EXPLORE", "RUNNER"])
@@ -691,7 +717,8 @@ def test_gitea_forge_and_retro(repo, monkeypatch):
         assert fetched["issue"]["title"] == "Clean issue"
 
         # Run PR-mode task through Gitea PR create + CI check + SHA-locked merge
-        submit(repo, task_id="gitea-pr-1", delivery_mode="pr", allowed_paths=["src/*.py"])
+        cli(repo, "batch", "create", "release")
+        submit(repo, task_id="gitea-pr-1", delivery_mode="pr", allowed_paths=["src/*.py"], batch_id="release")
         wt = Path(cli(repo, "preflight", "gitea-pr-1")["worktree_path"])
         (wt / "src/a.py").write_text("value = 42\n")
         git(wt, "commit", "-am", "Fix value for Gitea PR")
@@ -706,6 +733,31 @@ def test_gitea_forge_and_retro(repo, monkeypatch):
             "schema_version": "1.0", "task_id": "gitea-pr-1", "reviewed_sha": head, "decision": "APPROVE", "summary": "ok",
         }))
         cli(repo, "gate-verifier", "gitea-pr-1")
+
+        def brake_before_push(*args):
+            cli(repo, "batch", "brake", "release")
+
+        def unexpected_push(*args):
+            pytest.fail("A braked batch must not push")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ctl.forge, "verify_push_destination", brake_before_push)
+            patch.setattr(ctl.git_ops, "push_branch", unexpected_push)
+            assert "braked" in cli(repo, "forge", "create-pr", "gitea-pr-1", succeeds=False)["error"]
+        cli(repo, "batch", "resume", "release")
+
+        find_publication = ctl.forge.find_publication
+
+        def brake_before_create(*args):
+            number = find_publication(*args)
+            cli(repo, "batch", "brake", "release")
+            return number
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ctl.forge, "find_publication", brake_before_create)
+            assert "braked" in cli(repo, "forge", "create-pr", "gitea-pr-1", "--no-push", succeeds=False)["error"]
+        assert not state["prs"]
+        cli(repo, "batch", "resume", "release")
 
         pr_res = cli(repo, "forge", "create-pr", "gitea-pr-1", "--no-push", "--base", "main")
         assert pr_res["pr"]["number"] == 12
@@ -725,6 +777,26 @@ def test_gitea_forge_and_retro(repo, monkeypatch):
         assert "branches" in cli(repo, "approve", "gitea-pr-1", "--sha", head, succeeds=False)["error"]
         assert wt.is_dir()
         state["prs"][12]["base"]["ref"] = "main"
+        read_ci = ctl.forge.get_commit_status
+
+        def brake_during_ci(cfg, sha):
+            result = read_ci(cfg, sha)
+            cli(repo, "batch", "brake", "release")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ctl.forge, "get_commit_status", brake_during_ci)
+            assert "braked" in cli(repo, "approve", "gitea-pr-1", "--sha", head, succeeds=False)["error"]
+        assert not state["merged"]
+        cli(repo, "batch", "resume", "release")
+        merge_pr = ctl.forge.merge_pr
+
+        def brake_during_merge(*args, **kwargs):
+            blocked_brake = cli(repo, "batch", "brake", "release", succeeds=False)
+            assert "Another command is operating" in blocked_brake["error"]
+            return merge_pr(*args, **kwargs)
+
+        monkeypatch.setattr(ctl.forge, "merge_pr", brake_during_merge)
         merged = cli(repo, "approve", "gitea-pr-1", "--sha", head)
         assert merged["state"] == "MERGED" and state["merged"] is True
         assert merged["merged_sha"] == "a" * 40
@@ -752,3 +824,256 @@ def test_gitea_token_requires_exact_origin(monkeypatch, tmp_path):
         forge._gitea_token(unknown)
     with pytest.raises(ValueError, match="HTTPS"):
         forge._gitea_token(forge.ForgeConfig("gitea", "git.example.test", "acme", "demo", "http://git.example.test/api/v1"))
+
+
+def test_submit_defaults_to_pr_and_dual_review(repo):
+    ticket_path = repo / ".babbage/inbox/default-contract.json"
+    ticket_path.write_text(json.dumps({
+        "task_id": "default-contract-1",
+        "title": "Default contract",
+        "description": "No delivery_mode or review_mode specified.",
+        "worker_model": "mock-a-w",
+        "verifier_model": "mock-b-v",
+        "allowed_paths": ["src/*.py"],
+    }))
+    submitted = cli(repo, "submit", "--ticket", str(ticket_path))
+    assert submitted["delivery_mode"] == "pr"
+    assert submitted["review_mode"] == "dual"
+
+
+def test_paths_overlap_normalization_and_dir_glob():
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import git_ops
+
+    for a, b in (
+        (["./src/a.py"], ["src/a.py"]),
+        (["src/"], ["src/a.py"]),
+        (["src/a/"], ["src/a/b.py"]),
+        (["a/b/"], ["a/b/*.py"]),
+        (["a/b"], ["a/b*/c.py"]),
+        (["src/a*"], ["src/ab/c.py"]),
+        (["."], ["src/a.py"]),
+    ):
+        assert git_ops.paths_overlap(a, b) is True, (a, b)
+    for a, b in (
+        (["src/*"], ["src2/*"]),
+        (["src/*.py"], ["docs/*.md"]),
+        (["src/a"], ["src/ab"]),
+        (["src/foo/*.py"], ["src/bar/a.py"]),
+    ):
+        assert git_ops.paths_overlap(a, b) is False, (a, b)
+
+
+def test_github_ci_skipped_and_failure_states(monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import forge
+
+    sha = "b" * 40
+    cfg = forge.ForgeConfig("github", "github.com", "acme", "demo", "https://api.github.com", required_ci=("build",))
+
+    def fake_skipped(method, endpoint, payload=None):
+        if "/status?" in endpoint:
+            return {"sha": sha, "state": "success", "total_count": 0, "statuses": []}
+        return {
+            "total_count": 3,
+            "check_runs": [
+                {"id": 1, "head_sha": sha, "name": "build", "status": "completed", "conclusion": "success"},
+                {"id": 2, "head_sha": sha, "name": "docs-only", "status": "completed", "conclusion": "skipped"},
+                {"id": 3, "head_sha": sha, "name": "lint-note", "status": "completed", "conclusion": "neutral"},
+            ],
+        }
+
+    monkeypatch.setattr(forge, "_gh_api", fake_skipped)
+    assert forge.get_commit_status(cfg, sha)["state"] == "success"
+
+    def fake_required_skipped(method, endpoint, payload=None):
+        if "/status?" in endpoint:
+            return {"sha": sha, "state": "success", "total_count": 0, "statuses": []}
+        return {
+            "total_count": 1,
+            "check_runs": [
+                {"id": 1, "head_sha": sha, "name": "build", "status": "completed", "conclusion": "skipped"},
+            ],
+        }
+
+    monkeypatch.setattr(forge, "_gh_api", fake_required_skipped)
+    assert forge.get_commit_status(cfg, sha)["state"] == "pending"
+
+    def fake_status_failure(method, endpoint, payload=None):
+        if "/check-runs?" in endpoint:
+            return {"total_count": 0, "check_runs": []}
+        return {
+            "sha": sha, "state": "failure", "total_count": 1,
+            "statuses": [{"id": 9, "context": "build", "state": "failure"}],
+        }
+
+    monkeypatch.setattr(forge, "_gh_api", fake_status_failure)
+    failed = forge.get_commit_status(cfg, sha)
+    assert failed["state"] == "failure" and failed["statuses"][0]["context"] == "build"
+
+
+def test_pending_status_does_not_hide_paginated_check_failure(monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import forge
+
+    sha = "b" * 40
+    cfg = forge.ForgeConfig("github", "github.com", "acme", "demo", "https://api.github.com", required_ci=("build",))
+
+    def api(method, endpoint):
+        page = int(endpoint.split("page=")[-1])
+        if "/status?" in endpoint:
+            return {"sha": sha, "state": "pending", "total_count": 2, "statuses": [
+                {"id": page, "context": f"legacy-{page}", "state": "pending"},
+            ]}
+        return {"total_count": 2, "check_runs": [
+            {"id": page, "head_sha": sha, "name": f"check-{page}",
+             "status": "completed", "conclusion": "success" if page == 1 else "failure"},
+        ]}
+
+    monkeypatch.setattr(forge, "_gh_api", api)
+    result = forge.get_commit_status(cfg, sha)
+    assert result["state"] == "failure"
+    assert result["total"] == 4 and result["missing_required"] == ["build"]
+
+
+def test_gitea_ssh_custom_port_allows_https_api_token(repo, tmp_path, monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import forge
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("GITEA_TOKEN", "ssh-port-token")
+    monkeypatch.setenv("GITEA_URL", "https://gitea.example.test")
+    git(repo, "remote", "add", "origin", "ssh://git@gitea.example.test:2222/acme/demo.git")
+    cfg = forge.detect_forge(repo)
+    assert cfg.remote_scheme == "ssh"
+    assert cfg.api_base == "https://gitea.example.test/api/v1"
+    assert forge._gitea_token(cfg) == "ssh-port-token"
+
+    wrong_host = forge.ForgeConfig("gitea", "gitea.example.test:2222", "acme", "demo", "https://other.example.test/api/v1", remote_scheme="ssh")
+    with pytest.raises(ValueError, match="HTTPS on the configured repository host"):
+        forge._gitea_token(wrong_host)
+
+
+def test_render_commands_respect_install_dir(repo, tmp_path, monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    from babbage_gate import render, schemas
+
+    custom = tmp_path / "custom-gen2"
+    launcher = custom / "bin/babbage-gen2-ctl"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/usr/bin/env bash\n")
+    monkeypatch.setenv("BABBAGE_GEN2_INSTALL_DIR", str(custom))
+
+    ticket = schemas.TicketSpec(
+        task_id="render-cmd-1", title="Render", description="Desc",
+        worker_model="mock-a-1", verifier_model="mock-b-1", allowed_paths=["src/*.py"],
+    )
+    task = {
+        "task_id": "render-cmd-1", "task_kind": "CODE", "track": "backend",
+        "delivery_mode": "local", "review_mode": "single", "state": "AWAITING_HUMAN",
+        "worker_model": "mock-a-1", "base_sha": "a" * 40, "head_sha": "b" * 40,
+        "retry_count": 0, "max_retries": 2, "escalation_reason": None, "last_feedback": None,
+    }
+    content = render.render_html_card(repo, task, ticket, {"changed_files": ["src/a.py"]}, None, "").read_text()
+    assert str(launcher) in content
+    assert "python3 scripts/ctl.py abort" not in content
+    assert f"abort {task['task_id']}" in content
+
+
+def test_explore_completes_and_removes_worktree(repo):
+    submit(repo, task_id="explore-1", task_kind="EXPLORE", allowed_paths=[])
+    pf = cli(repo, "preflight", "explore-1")
+    wt = Path(pf["worktree_path"])
+    (repo / ".babbage/inbox/explore-1_worker.json").write_text(json.dumps({
+        "schema_version": "1.0", "task_id": "explore-1", "head_sha": pf["base_sha"],
+        "summary": "Read-only findings", "changed_files": [],
+    }))
+    done = cli(repo, "gate-worker", "explore-1")
+    assert done["state"] == "COMPLETED" and done["passed"] is True
+    assert not wt.exists()
+    assert not git(repo, "branch", "--list", "babbage/explore-1")
+
+    # Older completed rows retained the old path and branch after successful cleanup.
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        conn.execute(
+            "UPDATE tasks SET worktree_path = ?, branch_name = ? WHERE task_id = ?",
+            (str(wt), "babbage/explore-1", "explore-1"),
+        )
+    git(repo, "worktree", "add", "-b", "babbage/explore-1", str(wt), pf["base_sha"])
+    assert cli(repo, "next", "explore-1")["action"] == "STOP"
+    assert cli(repo, "gate-worker", "explore-1")["passed"]
+    assert wt.is_dir()
+
+
+def test_install_gen2_links_extra_skill_dirs(tmp_path):
+    dest = tmp_path / "inst"
+    skills = tmp_path / "skills"
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    env = {
+        **os.environ,
+        "BABBAGE_GEN2_INSTALL_DIR": str(dest),
+        "BABBAGE_GEN2_SKILLS_DIR": str(skills),
+        "BABBAGE_GEN2_EXTRA_SKILL_DIRS": str(extra),
+    }
+    subprocess.run([str(PROJECT / "scripts/install-gen2.sh")], env=env, check=True, capture_output=True)
+    for name in ("babbage-gen2", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
+        assert (dest / name / "SKILL.md").is_file()
+        assert (skills / name).is_symlink() and os.readlink(skills / name) == str(dest / name)
+        assert (extra / name).is_symlink() and os.readlink(extra / name) == str(skills / name)
+
+    clean_env = {key: value for key, value in env.items() if key != "BABBAGE_GEN2_INSTALL_DIR"}
+    from html import unescape
+
+    guide = (extra / "babbage-gen2/guide.html").read_text()
+    command_block = guide.split('<pre id="commands">', 1)[1].split('"$CTL" --repo', 1)[0]
+    guide_launcher = subprocess.check_output(
+        ["bash", "-ec", unescape(command_block) + 'printf "%s" "$CTL"'],
+        env=clean_env, text=True,
+    )
+    launcher = str(dest / "bin/babbage-gen2-ctl")
+    assert guide_launcher == launcher
+
+    card_command = subprocess.check_output(
+        [sys.executable, "-c",
+         'from pathlib import Path; from babbage_gate.render import abort_command; '
+         'print(abort_command(Path("/repo"), {"task_id": "test"}))'],
+        cwd=dest / "scripts", env=clean_env, text=True,
+    )
+    assert shlex.split(card_command)[0] == launcher
+
+
+@pytest.mark.parametrize("kind", ["EXPLORE", "RUNNER"])
+def test_worker_cleanup_retries_without_discarding_changes(repo, monkeypatch, kind):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    import ctl
+
+    submit(repo, task_kind=kind, allowed_paths=[])
+    preflight = cli(repo, "preflight", TASK_ID)
+    path = Path(preflight["worktree_path"])
+    (repo / f".babbage/inbox/{TASK_ID}_worker.json").write_text(json.dumps({
+        "schema_version": "1.0", "task_id": TASK_ID, "head_sha": preflight["base_sha"],
+        "summary": "Completed", "changed_files": [],
+    }))
+    cleanup = ctl.git_ops.remove_read_only_worktree
+    new_file = path / "new.pyc"
+
+    def fail_with_new_file(*args):
+        new_file.write_text("Preserve me")
+        return cleanup(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ctl.git_ops, "remove_read_only_worktree", fail_with_new_file)
+        result = ctl.main(["--repo", str(repo), "gate-worker", TASK_ID])
+        assert result == 1
+    assert cli(repo, "next", TASK_ID)["action"] == "RETRY_WORKER_CLEANUP"
+    assert cli(repo, "next-batch")["actions"][0]["action"] == "RETRY_WORKER_CLEANUP"
+    assert "contains changes" in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]
+    assert new_file.read_text() == "Preserve me"
+    new_file.unlink()
+    assert cli(repo, "gate-worker", TASK_ID)["report"]["summary"] == "Completed"
+    assert cli(repo, "gate-worker", TASK_ID)["passed"]
+    assert not path.exists()
+    assert cli(repo, "next", TASK_ID)["action"] == "STOP"
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM runs WHERE outcome = 'COMPLETED'").fetchone()[0] == 1

@@ -5,7 +5,7 @@ description: Review Gen2 execution metrics and prioritize process improvements.
 
 # Babbage Gen2 Retro
 
-固定使用 `CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"`。全程只读，直到用户明确批准行动。
+按 [Gen2 入口](../babbage-gen2/SKILL.md) 设置 `CTL`。全程只读，直到用户明确批准行动。
 
 1. **导出确定性指标**
    - 运行 `"$CTL" --repo <仓> retro [--since <ISO-UTC>]`，直接从 `.babbage/state.db` 汇总任务状态分布、各模型通过/失败/驳回统计与高频门禁拦截原因。

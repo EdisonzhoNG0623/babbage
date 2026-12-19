@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import shlex
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -18,11 +20,27 @@ def report_path(repo_root: Path, task_id: str) -> Path:
     return repo_root / ".babbage" / "reports" / f"{task_id}.html"
 
 
+def _ctl_command(repo: Path, *args: str) -> str:
+    ctl_script = Path(__file__).resolve().parents[1] / "ctl.py"
+    roots = [ctl_script.parents[1], Path.home() / ".agents/babbage-gen2"]
+    override = os.environ.get("BABBAGE_GEN2_INSTALL_DIR")
+    if override:
+        roots.insert(0, Path(override).resolve())
+    for root in roots:
+        launcher = root / "bin" / "babbage-gen2-ctl"
+        if launcher.is_file():
+            return shlex.join([str(launcher), "--repo", str(repo), *args])
+    return shlex.join([sys.executable, str(ctl_script), "--repo", str(repo), *args])
+
+
 def approve_command(repo: Path, task: dict) -> str | None:
     if not task["head_sha"] or task["escalation_reason"]:
         return None
-    launcher = Path.home() / ".agents/babbage-gen2/bin/babbage-gen2-ctl"
-    return shlex.join([str(launcher), "--repo", str(repo), "approve", task["task_id"], "--sha", task["head_sha"]])
+    return _ctl_command(repo, "approve", task["task_id"], "--sha", task["head_sha"])
+
+
+def abort_command(repo: Path, task: dict) -> str:
+    return _ctl_command(repo, "abort", task["task_id"])
 
 
 def _write(path: Path, content: str) -> Path:
@@ -213,7 +231,7 @@ pre {{ overflow: auto; padding: 1rem; background: #f0f3f5; }}
 </section>
 <section><h2>人工放行命令</h2>
 {approve_block}
-<p>中止丢弃</p><pre>{_escape(f'python3 scripts/ctl.py abort {task["task_id"]}')}</pre>
+<p>中止丢弃</p><pre>{_escape(abort_command(repo_root, task))}</pre>
 </section>
 </main>
 </html>

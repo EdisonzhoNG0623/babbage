@@ -5,7 +5,7 @@ description: Create dependency-aware Gen2 tickets and publish to GitHub or Gitea
 
 # Babbage Gen2 Tickets
 
-固定使用 `CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"`。
+按 [Gen2 入口](../babbage-gen2/SKILL.md) 设置 `CTL`。
 
 1. **切片与起草**
    - 每张工单只交付一个明确结果（目标 ≤350 手写行），标明 `track`（`backend`/`frontend`/`visual` 或自定义轨）、`allowed_paths`、`exclusions`、

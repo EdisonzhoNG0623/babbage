@@ -28,6 +28,7 @@ class ForgeConfig:
     api_base: str
     token_env: str = "GITEA_TOKEN"
     required_ci: tuple[str, ...] = ()
+    remote_scheme: str = "https"
 
     @property
     def slug(self) -> str:
@@ -74,19 +75,38 @@ def check_outbound_diff(repo_root: Path, base_sha: str, head_sha: str) -> None:
 
 def parse_remote_url(url: str) -> tuple[str, str, str, str]:
     raw = url.strip()
-    scheme = "https"
-    if raw.startswith("http://"):
-        scheme = "http"
-    for pattern in (HTTPS_REMOTE_RE, SSH_URL_RE, SCP_REMOTE_RE):
+    for scheme, pattern in (("https", HTTPS_REMOTE_RE), ("ssh", SSH_URL_RE), ("ssh", SCP_REMOTE_RE)):
         match = pattern.match(raw)
         if match:
+            actual_scheme = "http" if raw.startswith("http://") else scheme
             host = match.group(1).strip()
             path = match.group(2).strip().strip("/")
             parts = path.split("/")
             if len(parts) < 2:
                 raise ValueError(f"Cannot parse owner/repo from remote URL: {url}")
-            return scheme, host, parts[-2], parts[-1]
+            return actual_scheme, host, parts[-2], parts[-1]
     raise ValueError(f"Unsupported git remote URL format: {url}")
+
+
+def _hostname(host: str) -> str:
+    parsed = urllib.parse.urlsplit(f"//{host}")
+    if not parsed.hostname:
+        raise ValueError(f"Invalid forge host: {host}")
+    return parsed.hostname.lower()
+
+
+def _normalize_netloc(scheme: str, host: str) -> str:
+    parsed = urllib.parse.urlsplit(f"{scheme}://{host}")
+    if not parsed.hostname:
+        raise ValueError(f"Invalid forge host: {host}")
+    hostname = parsed.hostname.lower()
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    port = parsed.port
+    default_port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    if port is None or port == default_port:
+        return hostname
+    return f"{hostname}:{port}"
 
 
 def _load_repo_forge_config(repo_root: Path) -> dict[str, Any]:
@@ -127,11 +147,18 @@ def detect_forge(repo_root: Path, *, explicit_forge: str | None = None, remote_n
     elif forge_type == "github":
         api_base = "https://api.github.com"
     else:
+        api_scheme = "https" if scheme == "ssh" else scheme
+        api_host = _hostname(host) if scheme == "ssh" else host
         env_url = os.environ.get("GITEA_URL", "").strip().rstrip("/")
-        if env_url and urllib.parse.urlsplit(env_url).netloc.lower() == host.lower():
-            api_base = env_url if env_url.endswith("/api/v1") else f"{env_url}/api/v1"
+        if env_url:
+            env_scheme, env_netloc = _origin(env_url)
+            env_matches = (_hostname(env_netloc) == _hostname(host)) if scheme == "ssh" else (env_netloc == _normalize_netloc(api_scheme, host))
+            if env_matches:
+                api_base = env_url if env_url.endswith("/api/v1") else f"{env_url}/api/v1"
+            else:
+                api_base = f"{api_scheme}://{api_host}/api/v1"
         else:
-            api_base = f"{scheme}://{host}/api/v1"
+            api_base = f"{api_scheme}://{api_host}/api/v1"
 
     token_env = str(repo_cfg.get("token_env") or "GITEA_TOKEN").strip()
     if any(not re.fullmatch(r"[a-zA-Z0-9_.-]+", part) or part in {".", ".."} for part in (owner, repo)):
@@ -141,7 +168,7 @@ def detect_forge(repo_root: Path, *, explicit_forge: str | None = None, remote_n
     required = repo_cfg.get("required_ci", [])
     if not isinstance(required, list) or not all(isinstance(item, str) and item.strip() for item in required):
         raise ValueError("required_ci must be a list of non-empty CI contexts")
-    return ForgeConfig(forge_type, host, owner, repo, api_base, token_env, tuple(dict.fromkeys(required)))
+    return ForgeConfig(forge_type, host, owner, repo, api_base, token_env, tuple(dict.fromkeys(required)), scheme)
 
 
 def verify_push_destination(cfg: ForgeConfig, repo_root: Path) -> None:
@@ -157,7 +184,7 @@ def verify_push_destination(cfg: ForgeConfig, repo_root: Path) -> None:
         raise ValueError("Origin push destination differs from the configured forge repository")
 
 
-def _read_tea_token(host: str) -> str | None:
+def _read_tea_token(api_origin: tuple[str, str]) -> str | None:
     base = os.environ.get("XDG_CONFIG_HOME")
     tea_cfg = (Path(base) if base else Path.home() / ".config") / "tea" / "config.yml"
     if not tea_cfg.is_file() or tea_cfg.is_symlink():
@@ -165,11 +192,10 @@ def _read_tea_token(host: str) -> str | None:
     text = tea_cfg.read_text(encoding="utf-8", errors="ignore")
     # Minimal stdlib YAML-block scan for tea's logins list without external PyYAML.
     blocks = re.split(r"(?m)^\s*-\s+name:", text)[1:]
-    host_lower = host.lower()
     for block in blocks:
         url_m = re.search(r"(?m)^\s*url:\s*['\"]?([^'\"\s]+)['\"]?", block)
         tok_m = re.search(r"(?m)^\s*token:\s*['\"]?([^'\"\s]+)['\"]?", block)
-        if url_m and tok_m and _origin(url_m.group(1)) == ("https", host_lower):
+        if url_m and tok_m and _origin(url_m.group(1)) == api_origin:
             return tok_m.group(1).strip()
     return None
 
@@ -178,16 +204,22 @@ def _origin(url: str) -> tuple[str, str]:
     parsed = urllib.parse.urlsplit(url)
     if not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Invalid forge API origin")
-    return parsed.scheme.lower(), parsed.netloc.lower()
+    scheme = parsed.scheme.lower()
+    return scheme, _normalize_netloc(scheme, parsed.netloc)
 
 
 def _gitea_token(cfg: ForgeConfig) -> str:
     origin = _origin(cfg.api_base)
-    if origin != ("https", cfg.host.lower()):
+    host_ok = (
+        _hostname(origin[1]) == _hostname(cfg.host)
+        if cfg.remote_scheme == "ssh"
+        else origin[1] == _normalize_netloc("https", cfg.host)
+    )
+    if origin[0] != "https" or not host_ok:
         raise ValueError("Gitea API must use HTTPS on the configured repository host")
     bound_url = os.environ.get("GITEA_URL", "").strip()
     token = os.environ.get(cfg.token_env) if bound_url and _origin(bound_url) == origin else None
-    token = token or _read_tea_token(cfg.host)
+    token = token or _read_tea_token(origin)
     if not token:
         raise ValueError(f"No Gitea API token bound to {cfg.host}; configure GITEA_URL or tea")
     return token
@@ -326,6 +358,7 @@ def get_commit_status(cfg: ForgeConfig, sha: str) -> dict[str, Any]:
     gitea = cfg.forge_type == "gitea"
     request = (lambda endpoint: _gitea_request(cfg, "GET", endpoint)) if gitea else (lambda endpoint: _gh_api("GET", endpoint))
     statuses = []
+    combined_states = set()
 
     for resource, key, size in (("status", "statuses", "total_count"), ("check-runs", "check_runs", "total_count")):
         if gitea and resource == "check-runs":
@@ -342,8 +375,12 @@ def get_commit_status(cfg: ForgeConfig, sha: str) -> dict[str, Any]:
             if type(total) is not int or total < 0 or not isinstance(rows, list) or (expected is not None and total != expected):
                 raise ValueError("Incomplete CI API response")
             expected = total
-            if resource == "status" and (data.get("sha") != sha or (total and data.get("state") != "success")):
-                return {"state": "pending", "total": total, "statuses": []}
+            if resource == "status":
+                if data.get("sha") != sha:
+                    raise ValueError("CI status SHA mismatch")
+                if total:
+                    combined_state = data.get("state")
+                    combined_states.add(combined_state if isinstance(combined_state, str) else "pending")
             for row in rows:
                 if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] in seen:
                     raise ValueError("Invalid or repeated CI record")
@@ -367,10 +404,26 @@ def get_commit_status(cfg: ForgeConfig, sha: str) -> dict[str, Any]:
             raise ValueError("CI pagination exceeded limit")
         statuses.extend(collected)
 
+    fail_states = {"failure", "error", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
     missing = sorted(set(cfg.required_ci) - {status["context"] for status in statuses})
-    success = bool(cfg.required_ci) and not missing and all(status["state"] == "success" for status in statuses)
+    if combined_states & fail_states or any(status["state"] in fail_states for status in statuses):
+        overall = "failure"
+    elif (
+        cfg.required_ci
+        and combined_states <= {"success"}
+        and not missing
+        and all(
+            status["state"] == "success"
+            if status["context"] in cfg.required_ci
+            else status["state"] in {"success", "neutral", "skipped"}
+            for status in statuses
+        )
+    ):
+        overall = "success"
+    else:
+        overall = "pending"
     return {
-        "state": "success" if success else "pending",
+        "state": overall,
         "total": len(statuses),
         "statuses": statuses,
         "missing_required": missing,

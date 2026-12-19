@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     issue_ref TEXT,
     pr_url TEXT,
     pr_identity_json TEXT,
-    route_json TEXT
+    route_json TEXT,
+    cleanup_pending INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -98,13 +99,14 @@ MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("pr_url", "TEXT"),
     ("pr_identity_json", "TEXT"),
     ("route_json", "TEXT"),
+    ("cleanup_pending", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 UPDATE_COLUMNS = {
     "worktree_path", "branch_name", "base_sha", "head_sha",
     "retry_count", "last_feedback", "escalation_reason",
     "worker_model", "verifier_model", "verifier_models_json",
-    "review_mode", "delivery_mode", "batch_id", "issue_ref", "pr_url", "pr_identity_json", "route_json",
+    "review_mode", "delivery_mode", "batch_id", "issue_ref", "pr_url", "pr_identity_json", "route_json", "cleanup_pending",
 }
 
 ARTIFACT_STAGES = {
@@ -125,9 +127,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "tasks" not in tables:
         return
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
-    for col, col_def in MIGRATION_COLUMNS:
-        if col not in existing:
-            conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {col_def}")
+    if any(col not in existing for col, _ in MIGRATION_COLUMNS):
+        with write_transaction(conn):
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+            for col, col_def in MIGRATION_COLUMNS:
+                if col not in existing:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {col_def}")
     conn.executescript(DDL)
 
 

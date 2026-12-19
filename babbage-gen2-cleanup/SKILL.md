@@ -5,7 +5,7 @@ description: Run Gen2 deletion-only Sweeper tickets and clean up worktrees.
 
 # Babbage Gen2 Cleanup
 
-固定使用 `CTL="$HOME/.agents/babbage-gen2/bin/babbage-gen2-ctl"`。
+按 [Gen2 入口](../babbage-gen2/SKILL.md) 设置 `CTL`。
 
 1. **只读扫描与复核**
    - 用 `"$CTL" route resolve --kind SWEEPER` 获取 Sweeper 与跨家族 Sweeper Verifier 模型。
