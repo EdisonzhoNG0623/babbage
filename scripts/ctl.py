@@ -288,11 +288,11 @@ def check_batch_policy(conn, task: dict, *, admission: bool = False) -> None:
     if not admission:
         return
     for dep in db.get_task_deps(conn, task["task_id"]):
-        row = conn.execute("SELECT state FROM tasks WHERE task_id = ?", (dep,)).fetchone()
-        if row is None or row["state"] not in (State.MERGED, State.COMPLETED):
+        row = conn.execute("SELECT state, cleanup_pending FROM tasks WHERE task_id = ?", (dep,)).fetchone()
+        if row is None or row["state"] not in (State.MERGED, State.COMPLETED) or row["cleanup_pending"]:
             raise ValueError(f"Dependency is incomplete: {dep}")
     active = [dict(row) for row in conn.execute(
-        "SELECT * FROM tasks WHERE state IN (?, ?, ?)", ACTIVE_STATES,
+        "SELECT * FROM tasks WHERE state IN (?, ?, ?) OR cleanup_pending = 1", ACTIVE_STATES,
     )]
     if sum(other["batch_id"] == task["batch_id"] for other in active) >= (batch["max_concurrency"] if batch else 3):
         raise ValueError("Concurrency limit reached")
@@ -374,8 +374,8 @@ def read_handoff(path: Path, model, task_id: str):
     return output
 
 
-def require_clean(path: Path) -> None:
-    clean, status = git_ops.is_working_tree_clean(path)
+def require_clean(path: Path, *, include_ignored: bool = False) -> None:
+    clean, status = git_ops.is_working_tree_clean(path, include_ignored=include_ignored)
     if not clean:
         raise ValueError(f"Working tree is not clean: {path}\n{status.strip()}")
 
@@ -575,7 +575,8 @@ def verify_tests_and_head(ticket: TicketSpec, path: Path, repo: Path, task: dict
             raise ValueError("BABBAGE_TEST_TIMEOUT_SECONDS must be a positive finite number")
         for command in ticket.test_commands:
             run_test_command(command, path, timeout)
-    require_clean(path)
+    read_only = ticket.task_kind in {"EXPLORE", "RUNNER"}
+    require_clean(path, include_ignored=read_only)
     if git_ops.get_head_sha(path) != actual_head or git_ops.branch_head(repo, task["branch_name"]) != actual_head:
         raise ValueError("Worktree HEAD and task branch must match the validated commit")
 
@@ -583,7 +584,8 @@ def verify_tests_and_head(ticket: TicketSpec, path: Path, repo: Path, task: dict
 def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> dict:
     output = read_handoff(handoff, WorkerOutput, ticket.task_id)
     path = require_worktree(repo, task)
-    require_clean(path)
+    read_only = ticket.task_kind in {"EXPLORE", "RUNNER"}
+    require_clean(path, include_ignored=read_only)
     actual_head = git_ops.get_head_sha(path)
     base_sha = task["base_sha"]
 
@@ -875,15 +877,20 @@ def next_batch(conn, repo: Path, *, batch_id: str | None = None, max_concurrency
     tasks = [dict(r) for r in rows]
     state_by_id = {t["task_id"]: t["state"] for t in tasks}
     # Also fetch global states for cross-batch dependencies.
-    all_states = {r["task_id"]: r["state"] for r in conn.execute("SELECT task_id, state FROM tasks")}
+    all_rows = conn.execute("SELECT task_id, state, cleanup_pending FROM tasks").fetchall()
+    all_states = {r["task_id"]: r["state"] for r in all_rows}
+    all_cleanup_pending = {r["task_id"]: bool(r["cleanup_pending"]) for r in all_rows}
     batches = {batch["batch_id"]: batch for batch in db.list_batches(conn)}
     deps_map = db.get_all_deps(conn)
 
     active_states = {State.DISPATCHED, State.IMPLEMENTED, State.VERIFYING}
-    active_tasks = [t for t in tasks if t["state"] in active_states]
+    active_tasks = [t for t in tasks if t["state"] in active_states or t["cleanup_pending"]]
     occupied = [
         TicketSpec.model_validate_json(row["ticket_json"])
-        for row in conn.execute("SELECT ticket_json FROM tasks WHERE state IN (?, ?, ?)", ACTIVE_STATES)
+        for row in conn.execute(
+            "SELECT ticket_json FROM tasks WHERE state IN (?, ?, ?) OR cleanup_pending = 1",
+            ACTIVE_STATES,
+        )
     ]
 
     actions: list[dict[str, Any]] = []
@@ -910,7 +917,10 @@ def next_batch(conn, repo: Path, *, batch_id: str | None = None, max_concurrency
     for t in tasks:
         if t["state"] != State.PENDING:
             continue
-        unmet = [dep for dep in deps_map.get(t["task_id"], ()) if all_states.get(dep) not in (State.MERGED, State.COMPLETED)]
+        unmet = [
+            dep for dep in deps_map.get(t["task_id"], ())
+            if all_states.get(dep) not in (State.MERGED, State.COMPLETED) or all_cleanup_pending.get(dep)
+        ]
         if unmet:
             blocked.append({"task_id": t["task_id"], "blocked_by": unmet})
             continue
@@ -1195,6 +1205,12 @@ def run(args) -> dict:
                         if ticket.delivery_mode == "pr":
                             ticket.pr_budget_check = True
                             ticket.outbound_check = True
+                if ticket.task_kind in {"CODE", "SWEEPER"}:
+                    verifiers = ticket.effective_verifiers()
+                    review_mode = ticket.effective_review_mode()
+                    needed = 2 if review_mode == "dual" else 1
+                    if len(verifiers) < needed:
+                        raise ValueError(f"review_mode={review_mode} requires {needed} verifier model(s), found {len(verifiers)}")
                 if ticket.batch_id:
                     batch = db.get_batch(conn, ticket.batch_id)
                     if batch["pr_only"] and ticket.delivery_mode != "pr":

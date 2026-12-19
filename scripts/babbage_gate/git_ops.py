@@ -24,8 +24,12 @@ def current_branch(repo_path: Path) -> str:
     return git(repo_path, "symbolic-ref", "--short", "HEAD").strip()
 
 
-def is_working_tree_clean(repo_path: Path) -> tuple[bool, str]:
-    output = git(repo_path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+def is_working_tree_clean(repo_path: Path, *, include_ignored: bool = False) -> tuple[bool, str]:
+    args = ["status", "--porcelain", "--untracked-files=all"]
+    if include_ignored:
+        args.append("--ignored")
+    args.append("--ignore-submodules=none")
+    output = git(repo_path, *args)
     return not output, output
 
 
@@ -84,8 +88,10 @@ def remove_read_only_worktree(repo_root: Path, path: Path, branch: str, expected
         if f"worktree {path}" in record:
             if f"branch {branch_ref}" not in record or f"HEAD {expected_sha}" not in record:
                 raise ValueError(f"Task worktree has moved: {path}")
-            if path.exists() and git(path, "status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"):
-                raise ValueError(f"Task worktree contains changes: {path}")
+            if path.exists():
+                clean, _ = is_working_tree_clean(path, include_ignored=True)
+                if not clean:
+                    raise ValueError(f"Task worktree contains changes: {path}")
             git(repo_root, "worktree", "remove", str(path))
             break
     else:

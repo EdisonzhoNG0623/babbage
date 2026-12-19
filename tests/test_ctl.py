@@ -827,13 +827,26 @@ def test_gitea_token_requires_exact_origin(monkeypatch, tmp_path):
 
 
 def test_submit_defaults_to_pr_and_dual_review(repo):
+    bad_ticket = repo / ".babbage/inbox/default-contract-bad.json"
+    bad_ticket.write_text(json.dumps({
+        "task_id": "default-contract-bad",
+        "title": "Default contract missing second verifier",
+        "description": "No delivery_mode or review_mode specified.",
+        "worker_model": "mock-a-w",
+        "verifier_model": "mock-b-v",
+        "allowed_paths": ["src/*.py"],
+    }))
+    rejected = cli(repo, "submit", "--ticket", str(bad_ticket), succeeds=False)
+    assert "review_mode=dual requires 2 verifier model(s), found 1" in rejected["error"]
+    assert cli(repo, "status")["tasks"] == []
+
     ticket_path = repo / ".babbage/inbox/default-contract.json"
     ticket_path.write_text(json.dumps({
         "task_id": "default-contract-1",
         "title": "Default contract",
         "description": "No delivery_mode or review_mode specified.",
         "worker_model": "mock-a-w",
-        "verifier_model": "mock-b-v",
+        "verifier_models": ["mock-b-v", "mock-c-v"],
         "allowed_paths": ["src/*.py"],
     }))
     submitted = cli(repo, "submit", "--ticket", str(ticket_path))
@@ -1077,3 +1090,73 @@ def test_worker_cleanup_retries_without_discarding_changes(repo, monkeypatch, ki
     assert cli(repo, "next", TASK_ID)["action"] == "STOP"
     with sqlite3.connect(repo / ".babbage/state.db") as conn:
         assert conn.execute("SELECT COUNT(*) FROM runs WHERE outcome = 'COMPLETED'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("kind", ["EXPLORE", "RUNNER"])
+def test_read_only_worker_rejects_ignored_file_from_test_commands(repo, kind):
+    submit(
+        repo,
+        task_id="ro-ignored",
+        task_kind=kind,
+        allowed_paths=[],
+        test_commands=['python3 -c "open(\'tmp.pyc\', \'w\').write(\'x\')"'],
+    )
+    preflight = cli(repo, "preflight", "ro-ignored")
+    (repo / ".babbage/inbox/ro-ignored_worker.json").write_text(json.dumps({
+        "schema_version": "1.0", "task_id": "ro-ignored", "head_sha": preflight["base_sha"],
+        "summary": "Ran command", "changed_files": [],
+    }))
+    failed = cli(repo, "gate-worker", "ro-ignored", succeeds=False)
+    assert "Working tree is not clean" in failed["error"]
+    assert "tmp.pyc" in failed["error"]
+    task = cli(repo, "status", "ro-ignored")["task"]
+    assert task["state"] == "DISPATCHED"
+    assert task["cleanup_pending"] == 0
+
+
+def test_cleanup_pending_blocks_dependents_and_collisions(repo, monkeypatch):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    import ctl
+
+    submit(repo, task_id="runner-1", task_kind="RUNNER", allowed_paths=[])
+    submit(repo, task_id="dep-code", blocked_by=["runner-1"], allowed_paths=["src/a.py"])
+    submit(repo, task_id="indep-code", allowed_paths=["src/b.py"])
+
+    preflight = cli(repo, "preflight", "runner-1")
+    path = Path(preflight["worktree_path"])
+    (repo / ".babbage/inbox/runner-1_worker.json").write_text(json.dumps({
+        "schema_version": "1.0", "task_id": "runner-1", "head_sha": preflight["base_sha"],
+        "summary": "Done", "changed_files": [],
+    }))
+    cleanup = ctl.git_ops.remove_read_only_worktree
+    extra = path / "temp.pyc"
+
+    def fail_with_extra(*args):
+        extra.write_text("hold")
+        return cleanup(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ctl.git_ops, "remove_read_only_worktree", fail_with_extra)
+        assert ctl.main(["--repo", str(repo), "gate-worker", "runner-1"]) == 1
+
+    batch = cli(repo, "next-batch")
+    assert batch["active_count"] == 1
+    assert [(a["task_id"], a["action"]) for a in batch["actions"]] == [("runner-1", "RETRY_WORKER_CLEANUP")]
+    assert batch["blocked"] == [{"task_id": "dep-code", "blocked_by": ["runner-1"]}]
+    assert batch["skipped_collision"] == ["indep-code"]
+
+    dep_err = cli(repo, "preflight", "dep-code", succeeds=False)
+    assert "Dependency is incomplete: runner-1" in dep_err["error"]
+    indep_err = cli(repo, "preflight", "indep-code", succeeds=False)
+    assert "Exclusive execution or paths overlap active task runner-1" in indep_err["error"]
+
+    extra.unlink()
+    assert cli(repo, "gate-worker", "runner-1")["passed"]
+    batch_after = cli(repo, "next-batch")
+    assert batch_after["active_count"] == 0
+    assert batch_after["blocked"] == []
+    assert batch_after["skipped_collision"] == []
+    assert [(a["task_id"], a["action"]) for a in batch_after["actions"]] == [
+        ("dep-code", "RUN_PREFLIGHT"),
+        ("indep-code", "RUN_PREFLIGHT"),
+    ]
