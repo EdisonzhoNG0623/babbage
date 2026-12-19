@@ -800,6 +800,17 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli((*self.listing, "--generation", "1"))), results[0]["rows"])
         self.assertEqual(json.loads(self.cli(self.write))["status"], "idempotent")
 
+    def test_merged_forgejo_urls(self):
+        for port in ("", ":8666", ":65535"):
+            url = f"https://forge.example{port}/org/repo/pulls/15"
+            record = (*self.record, "--pr-url", url)
+            self.assertEqual(json.loads(self.cli(record))["status"], "appended")
+            alias = (*self.record[:-1], "Org/Repo#10", "--pr-url", url)
+            self.assertEqual(json.loads(self.cli(alias))["status"], "duplicate")
+        for host in ("forge.example:0", "forge.example:65536", "forge.example:abc", "user@forge.example"):
+            self.cli((*self.record, "--pr-url", f"https://{host}/org/repo/pulls/15"), error="invalid pr_url")
+        self.assertEqual(len(json.loads(self.cli(self.listing))), 3)
+
     def test_merged_corruption(self):
         path = Path(json.loads(self.cli(self.record))["path"])
         raw = path.read_bytes()

@@ -1094,7 +1094,8 @@ def collect_json_tokens(obj):
             yield from collect_json_tokens(v)
     elif isinstance(obj, list):
         for item in obj: yield from collect_json_tokens(item)
-    elif isinstance(obj, str): yield obj
+    # Generic switch values are common in prose. Keep scanning option keys and routing IDs.
+    elif isinstance(obj, str) and obj.strip().lower() not in {"enabled", "disabled"}: yield obj
 
 PUBLIC_ALLOWLIST_LOWER = {s.lower() for s in (
     "codex", "claudeAgent", "antigravity", "openrouter", "gpt-5", "gpt-5-codex", "gemini-2.5", "gemini-2.5-pro",
@@ -1283,6 +1284,14 @@ with tempfile.TemporaryDirectory() as td:
         probe.write_text("clean = True\n", encoding="utf-8")
         _expect(name, xdg_env, [f"{name}:1 (staged): leaks local routing Instance ID from {tables[0]}"])
         tg.git("rm", "-f", name)
+    opts = '{"privateSwitch":"disabled","nestedFlag":["enabled","private-value"]}'
+    tables[0].write_text(valid_table.replace("| {} |", f"| {opts} |", 1), encoding="utf-8")
+    notes.write_text("Checks enabled, auto-merge disabled.\n", encoding="utf-8")
+    tg.git("add", "notes.md")
+    _expect("generic switch values in prose", xdg_env, [])
+    for token in ("privateSwitch", "private-value"):
+        notes.write_text(token, encoding="utf-8")
+        _expect("private option " + token, xdg_env, [f"notes.md:1 (working-tree): leaks local routing Extra Options from {tables[0]}"])
     tables[0].write_text(valid_table + "| Hygiene | `hyg-private` | `hyg-gw/pool-h/model-h-1` | `high` | `{}` | `model-h` |\n", encoding="utf-8")
     notes.write_text("Clean.\n", encoding="utf-8"); tg.git("add", "notes.md")
     _expect("historical Hygiene row clean", xdg_env, [])
