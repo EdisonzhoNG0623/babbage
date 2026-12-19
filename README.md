@@ -32,7 +32,6 @@ Windows 可直接用 Python 运行检查器。下方安装脚本依赖 Bash 和 
 ```bash
 git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
 ~/.agents/babbage/scripts/install.sh
-python3 -m pip install 'pydantic>=2.0'
 ```
 
 调用任一技能前，调用方须确认能读取对应的 SKILL.md。入口缺失或不可读时立即停步并报告，
@@ -130,3 +129,8 @@ Tower 会按活的性质派出四种车：**代码车**（独立 worktree 写码
   `principle-boundary-discipline`。
 
 基于 [MIT License](LICENSE) 开源。
+
+### Gen2 独立安装
+
+运行 `./scripts/install-gen2.sh`，然后用 `~/.agents/babbage-gen2/bin/babbage-gen2-ctl --repo <目标仓> init` 初始化。
+入口为 [babbage-gen2](babbage-gen2/SKILL.md)。旧版继续通过 `scripts/install.sh` 安装，两套技能可同时使用。

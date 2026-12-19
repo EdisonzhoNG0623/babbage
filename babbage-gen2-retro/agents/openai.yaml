@@ -1,0 +1,3 @@
+interface:
+  display_name: "Babbage Gen2 Retro"
+  short_description: "Analyze SQLite run metrics, model pass rates, and gate bottlenecks"

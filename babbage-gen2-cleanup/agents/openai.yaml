@@ -1,0 +1,3 @@
+interface:
+  display_name: "Babbage Gen2 Cleanup"
+  short_description: "Run deletion-only Sweeper cleanup gated by ctl.py"

@@ -16,7 +16,7 @@
 安装测试依赖，再运行与 CI 相同的检查脚本。
 
 ```bash
-python3 -m pip install 'pydantic>=2.0' pytest
+python3 -m pip install pytest
 ./scripts/check.sh
 ```
 

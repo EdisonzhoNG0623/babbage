@@ -19,7 +19,7 @@ submitting:
 Install the test dependencies and run the same checks as CI.
 
 ```bash
-python3 -m pip install 'pydantic>=2.0' pytest
+python3 -m pip install pytest
 ./scripts/check.sh
 ```
 

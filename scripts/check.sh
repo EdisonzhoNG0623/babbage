@@ -1096,7 +1096,9 @@ def collect_json_tokens(obj):
             yield from collect_json_tokens(v)
     elif isinstance(obj, list):
         for item in obj: yield from collect_json_tokens(item)
-    elif isinstance(obj, str): yield obj
+    # Common switch values in prose reveal no local route. Still check keys and IDs.
+    elif isinstance(obj, str) and obj.strip().lower() not in {"enabled", "disabled"}:
+        yield obj
 
 PUBLIC_ALLOWLIST_LOWER = {s.lower() for s in (
     "codex", "claudeAgent", "antigravity", "openrouter", "gpt-5", "gpt-5-codex", "gemini-2.5", "gemini-2.5-pro",
@@ -1121,6 +1123,12 @@ def private_routing_tokens(content: str) -> dict[str, set[str]]:
                 if len(tok) >= 4 and tok.lower() not in PUBLIC_ALLOWLIST_LOWER:
                     tokens.setdefault(tok, set()).add("Extra Options")
     return tokens
+
+_switch_tokens = private_routing_tokens(
+    '| Code: Backend | disabled | gpt-5 | high | {"featureFlag":"disabled","nested":["enabled","acme-private"]} | gpt-5 |'
+)
+if _switch_tokens != {"disabled": {"Instance ID"}, "featureFlag": {"Extra Options"}, "nested": {"Extra Options"}, "acme-private": {"Extra Options"}}:
+    errors.append("routing scan must distinguish common switch values from private option keys, values and IDs")
 
 def check_local_routing(repo: pathlib.Path, env: dict[str, str]) -> None:
     table = local_routing_path(env)

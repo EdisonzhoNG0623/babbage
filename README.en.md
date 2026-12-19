@@ -37,7 +37,6 @@ Native Windows installation is not yet supported.
 ```bash
 git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
 ~/.agents/babbage/scripts/install.sh
-python3 -m pip install 'pydantic>=2.0'
 ```
 
 Before invoking any skill, the caller must verify that its SKILL.md is readable. If missing or unreadable,
@@ -152,3 +151,9 @@ The name also nods to *The Empire of Corpses* (*屍者の帝国*), where the gia
   MIT-licensed `principle-boundary-discipline` reference.
 
 Released under the [MIT License](LICENSE).
+
+### Standalone Gen2 installation
+
+Run `./scripts/install-gen2.sh`, then initialize the target repository with
+`~/.agents/babbage-gen2/bin/babbage-gen2-ctl --repo <target-repo> init`.
+See [babbage-gen2](babbage-gen2/SKILL.md) for dispatch. The original installer stays available at `scripts/install.sh`.

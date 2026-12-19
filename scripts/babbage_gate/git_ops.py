@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import fnmatch
 import subprocess
+import sys
 from pathlib import Path
 
 from .db import private_dir
@@ -14,6 +17,10 @@ def git(repo_path: Path, *args: str) -> str:
 
 def get_head_sha(repo_path: Path) -> str:
     return git(repo_path, "rev-parse", "HEAD").strip()
+
+
+def current_branch(repo_path: Path) -> str:
+    return git(repo_path, "symbolic-ref", "--short", "HEAD").strip()
 
 
 def is_working_tree_clean(repo_path: Path) -> tuple[bool, str]:
@@ -70,16 +77,100 @@ def get_changed_files(worktree_path: Path, base_sha: str, head_sha: str) -> list
     return [path for path in output.split("\0") if path]
 
 
-def check_scope_guard(changed_files: list[str], allowed_paths: list[str]) -> list[str]:
+def _matches_pattern(path: str, pattern: str) -> bool:
+    norm = pattern.rstrip("/")
+    return fnmatch.fnmatch(path, pattern) or path == norm or path.startswith(norm + "/")
+
+
+def check_scope_guard(
+    changed_files: list[str],
+    allowed_paths: list[str],
+    exclusions: list[str] | None = None,
+) -> list[str]:
     violations = []
+    excluded = exclusions or []
     for path in changed_files:
         top_level = path.partition("/")[0].lower()
         if (
             path.startswith("/") or ".." in path or top_level in {".git", ".babbage"}
+            or any(_matches_pattern(path, pattern) for pattern in excluded)
             or not any(fnmatch.fnmatch(path, pattern) for pattern in allowed_paths)
         ):
             violations.append(path)
     return violations
+
+
+def is_deletion_only(worktree_path: Path, base_sha: str, head_sha: str) -> bool:
+    common = ("--ignore-submodules=none", "--no-relative", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", base_sha, head_sha, "--")
+
+    def records(fmt: str) -> list[bytes]:
+        proc = subprocess.run(
+            ["git", "diff", fmt, *common],
+            cwd=worktree_path, check=True, capture_output=True,
+        )
+        return proc.stdout.split(b"\0")[:-1]
+
+    raw, stats = records("--raw"), records("--numstat")
+    if not stats or len(raw) != 2 * len(stats):
+        return False
+    for meta, name, stat in zip(raw[::2], raw[1::2], stats):
+        old_mode, new_mode, _, _, status = meta[1:].split()
+        added, removed, path = stat.split(b"\t", 2)
+        if path != name:
+            return False
+        if added != b"0" or not removed.isdigit():
+            return False
+        if status != b"D" and not (status == b"M" and old_mode == new_mode and int(removed) > 0):
+            return False
+    return True
+
+
+def _pattern_prefix(pattern: str) -> str:
+    for idx, ch in enumerate(pattern):
+        if ch in "*?[":
+            return pattern[:idx]
+    return pattern
+
+
+def paths_overlap(paths_a: list[str], paths_b: list[str]) -> bool:
+    for a in paths_a:
+        pa = _pattern_prefix(a)
+        for b in paths_b:
+            pb = _pattern_prefix(b)
+            if pa != a and pb != b:
+                # Two globs may intersect without matching each other's text.
+                # Preserve the slash in src/* so it cannot block src2/*.
+                if pa.startswith(pb) or pb.startswith(pa):
+                    return True
+            elif fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
+                return True
+            if pa.startswith(pb + "/") or pb.startswith(pa + "/"):
+                return True
+    return False
+
+
+def check_pr_budget(repo_root: Path, base_sha: str, head_sha: str) -> tuple[bool, str]:
+    script = Path(__file__).resolve().parents[2] / "babbage" / "scripts" / "check-pr-budget.py"
+    if not script.is_file():
+        return False, "PR budget checker is missing"
+    proc = subprocess.run(
+        [sys.executable, str(script), "--repo", str(repo_root), "--mode", "enforce", base_sha, head_sha],
+        capture_output=True, text=True,
+    )
+    output = (proc.stdout + "\n" + proc.stderr).strip()
+    return proc.returncode == 0, output
+
+
+def push_branch(repo_root: Path, branch_name: str, sha: str, remote_name: str = "origin") -> None:
+    git(repo_root, "push", remote_name, f"{sha}:refs/heads/{branch_name}")
+
+
+def remote_branch_head(repo_root: Path, branch_name: str, remote_name: str = "origin") -> str | None:
+    ref = f"refs/heads/{branch_name}"
+    rows = git(repo_root, "ls-remote", "--refs", remote_name, ref).splitlines()
+    if len(rows) == 1 and rows[0].endswith(f"\t{ref}"):
+        return rows[0].split("\t", 1)[0]
+    return None
 
 
 def get_diff_text(worktree_path: Path, base_sha: str, head_sha: str, max_chars: int = 30000) -> str:
