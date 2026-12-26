@@ -22,7 +22,7 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
      `--forge gitea --api-base <url> --repo-slug <owner/repo> --token-env <VAR>`）；若更新了 `.gitignore`，先提交。
    - PR 模式首次配置时，给 `init` 加上每项必跑检查的完整名称，例如 `--required-ci build --required-ci test`。再次配置时请一次列全。
    - 多票推进先建批次：`"$CTL" --repo <仓> batch create <batch_id> --max-concurrency 3`（只允许出 PR 用 `--pr-only`，暂停用
-     `batch brake`，恢复用 `batch resume`）。
+     `batch brake`，恢复用 `batch resume`）。建批次或首次启动 `next-batch` 时，调用 `t3_thread_organize`（`action: "pin"`）置顶当前主对话。
    - 用 `"$CTL" --repo <仓> submit --ticket <path> --auto-route --delivery pr` 入库（无远端实验仓可加 `--delivery local`）。
 
 2. **按状态机循环推进**
@@ -38,7 +38,8 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**
    - **`RETRY_WORKER_CLEANUP`**：运行 `gate-worker <task_id>` 重试已完成任务的清理。
      若发现工作区或分支已改动，保留现场并汇报错误。
-   - **`STOP`**：汇报最终状态结束。
+   - **`STOP`**：汇报最终状态结束。整批任务全部到达终态（无 `PENDING` / 进行中 / `AWAITING_HUMAN`）时，调用
+     `t3_thread_organize`（`action: "unpin"`）取消置顶主对话。
 
 ## T3 调度记录
 
@@ -51,5 +52,7 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
     --request-id <client_request_id> --thread-id <threadId> --instance-id <instanceId>
   ```
 - 循环调用 `t3_thread_wait`（单次最多 45 秒），累计等待不超过 payload 的 `timeout_seconds`。超时先用 `t3_thread_interrupt` 停止线程，再用同一条
-  `execution` 命令加 `--outcome TIMEOUT` 升级人工处理。
+  `execution` 命令加 `--outcome TIMEOUT` 升级人工处理，随后对对应 `thread_id` 调用 `t3_thread_organize`（`action: "settle"`）。
+- 每次 `gate-worker` 或 `gate-verifier` 返回后（无论通过、打回、报错还是升级），立即对返回 JSON 的 `launched_thread_id`
+  （缺失时回退到刚登记的 `thread_id`）调用 `t3_thread_organize`（`action: "settle"`）。`settle` 只收起侧边栏状态，不影响 `t3_thread_read` 回读。
 - EXPLORE 和 RUNNER 成功后进入 `COMPLETED`。执行结果由 `gate-worker` 返回，无需审批合并。

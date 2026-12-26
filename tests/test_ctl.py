@@ -323,6 +323,7 @@ def test_noncode_completion_records_actual_thread(repo, kind):
     handoff(repo, "worker", head_sha=git(worktree, "rev-parse", "HEAD"), summary="Done", changed_files=[])
     complete = cli(repo, "gate-worker", TASK_ID)
     assert complete["state"] == "COMPLETED" and complete["report"]["summary"] == "Done"
+    assert complete["launched_thread_id"] == "actual-thread"
     assert not worktree.exists()
     runs = cli(repo, "retro")["executions"]
     assert len(runs) == 1
@@ -561,6 +562,12 @@ def test_dual_review_cross_family_and_two_slot_gate(repo):
     nxt = cli(repo, "next", "dual-ok")
     assert nxt["action"] == "LAUNCH_VERIFIER_THREADS"
     assert len(nxt["payload"]["verifiers"]) == 2
+    for idx, item in enumerate(nxt["payload"]["verifiers"], start=1):
+        cli(
+            repo, "execution", "dual-ok", "--role", f"verifier-{idx}",
+            "--request-id", item["client_request_id"], "--thread-id", f"v{idx}-r1",
+            "--instance-id", f"inst-v{idx}",
+        )
 
     # Slot 1 approves -> stays VERIFYING waiting for slot 2.
     (repo / ".babbage/inbox/dual-ok_verifier_1.json").write_text(json.dumps({
@@ -568,6 +575,7 @@ def test_dual_review_cross_family_and_two_slot_gate(repo):
     }))
     v1 = cli(repo, "gate-verifier", "dual-ok", "--slot", "1")
     assert v1["state"] == "VERIFYING" and v1["pending_slots"] == [2]
+    assert v1["launched_thread_id"] == "v1-r1"
 
     # Slot 2 rejects -> loops back to DISPATCHED and clears head_sha.
     (repo / ".babbage/inbox/dual-ok_verifier_2.json").write_text(json.dumps({
@@ -576,22 +584,36 @@ def test_dual_review_cross_family_and_two_slot_gate(repo):
     }))
     v2 = cli(repo, "gate-verifier", "dual-ok", "--slot", "2", succeeds=False)
     assert v2["state"] == "DISPATCHED"
+    assert v2["launched_thread_id"] == "v2-r1"
     assert cli(repo, "status", "dual-ok")["task"]["head_sha"] is None
 
     # Round 2: both slots approve -> AWAITING_HUMAN.
+    w2 = cli(repo, "next", "dual-ok")["payload"]
+    cli(
+        repo, "execution", "dual-ok", "--role", "worker",
+        "--request-id", w2["client_request_id"], "--thread-id", "w-r2", "--instance-id", "inst-w",
+    )
     (wt / "src/a.py").write_text("value = 11\n")
     git(wt, "commit", "-am", "Dual review round 2")
     head2 = git(wt, "rev-parse", "HEAD")
     (repo / ".babbage/inbox/dual-ok_worker.json").write_text(json.dumps({
         "schema_version": "1.0", "task_id": "dual-ok", "head_sha": head2, "summary": "r2", "changed_files": ["src/a.py"],
     }))
-    cli(repo, "gate-worker", "dual-ok")
-    cli(repo, "next", "dual-ok")
+    gw2 = cli(repo, "gate-worker", "dual-ok")
+    assert gw2["launched_thread_id"] == "w-r2"
+    v_r2 = cli(repo, "next", "dual-ok")["payload"]["verifiers"]
+    for item in v_r2:
+        cli(
+            repo, "execution", "dual-ok", "--role", f"verifier-{item['slot']}",
+            "--request-id", item["client_request_id"], "--thread-id", f"v{item['slot']}-r2",
+            "--instance-id", f"inst-v{item['slot']}",
+        )
     for s in (1, 2):
         (repo / f".babbage/inbox/dual-ok_verifier_{s}.json").write_text(json.dumps({
             "schema_version": "1.0", "task_id": "dual-ok", "reviewed_sha": head2, "decision": "APPROVE", "summary": f"v{s} ok", "slot": s,
         }))
         res = cli(repo, "gate-verifier", "dual-ok", "--slot", str(s))
+        assert res["launched_thread_id"] == f"v{s}-r2"
     assert res["state"] == "AWAITING_HUMAN" and res["pending_slots"] == []
     assert "Slot 1: APPROVE" in Path(res["report_path"]).read_text()
     assert "Slot 2: APPROVE" in Path(res["report_path"]).read_text()
