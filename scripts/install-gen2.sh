@@ -22,7 +22,7 @@ add_extra() {
 }
 
 if [[ -z "${BABBAGE_GEN2_SKILLS_DIR:-}" ]]; then
-    for rel in .claude/skills .codex/skills .gemini/skills .gemini/config/skills; do
+    for rel in .claude/skills .codex/skills .gemini/skills .gemini/config/skills .kiro/skills; do
         add_extra "$HOME/$rel"
     done
     for d in "$HOME"/.t3/userdata/providers/antigravity/*/config/skills; do

@@ -1145,6 +1145,22 @@ def test_install_gen2_links_extra_skill_dirs(tmp_path):
     assert shlex.split(card_command)[0] == launcher
 
 
+def test_install_gen2_links_kiro_skill_dir(tmp_path):
+    home = tmp_path / "home"
+    kiro_skills = home / ".kiro/skills"
+    kiro_skills.mkdir(parents=True)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("BABBAGE_GEN2_")}
+    env["HOME"] = str(home)
+    dest = home / ".agents/babbage-gen2"
+    hub = home / ".agents/skills"
+    for _ in range(2):
+        subprocess.run([str(PROJECT / "scripts/install-gen2.sh")], env=env, check=True, capture_output=True)
+    for name in ("babbage-gen2", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
+        assert (hub / name).is_symlink() and os.readlink(hub / name) == str(dest / name)
+        assert (kiro_skills / name).is_symlink() and os.readlink(kiro_skills / name) == str(hub / name)
+        assert (kiro_skills / name / "SKILL.md").is_file()
+
+
 @pytest.mark.parametrize("kind", ["EXPLORE", "RUNNER"])
 def test_worker_cleanup_retries_without_discarding_changes(repo, monkeypatch, kind):
     sys.path.insert(0, str(PROJECT / "scripts"))
