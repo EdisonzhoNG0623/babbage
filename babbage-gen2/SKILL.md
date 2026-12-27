@@ -34,12 +34,22 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
    - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：双审时对 `payload.verifiers` 中每个槽位各拉全新只读线程，完成后分别跑
      `gate-verifier <task_id> --slot 1` 与 `--slot 2`；单审跑 `gate-verifier <task_id>`。
    - **`AWAIT_HUMAN_APPROVAL`**：停止自动推进。若 `payload.approve_cmd` 为空，只报告拦截原因和卡片路径。
-     其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>` 并核查
+     其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>`，立即按下方「新 PR 自动 Watch」关联 PR，并核查
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**
    - **`RETRY_WORKER_CLEANUP`**：运行 `gate-worker <task_id>` 重试已完成任务的清理。
      若发现工作区或分支已改动，保留现场并汇报错误。
    - **`STOP`**：汇报最终状态结束。整批任务全部到达终态（无 `PENDING` / 进行中 / `AWAITING_HUMAN`）时，调用
      `t3_thread_organize`（`action: "unpin"`）取消置顶主对话。
+
+## 新 PR 自动 Watch
+
+- 在 T3 中，每次 `forge create-pr` 成功后，由调度主线程立即调用 `link_pull_request`。
+  本轮其他调度完成后，对每个新 PR 调用 `watch_pull_request`，随后结束本轮。
+  已获自动合并授权时用 `until: "merged"`，其余用 `until: "checks"`。worker 和 verifier 不订阅。
+- 两个工具使用同一完整 URL。先读取本机可选的 `~/.config/babbage-gen2/watch-origins.json`（JSON 对象，键和值都是 HTTPS origin）。
+  仅对精确命中的来源替换协议和主机端口部分，保留仓库路径与 PR 编号。没有映射就用原 URL。映射只用于 T3，不改 Git remote、Forge API 或工单记录。
+- 逐个核对返回的 `watching: true`。关联或订阅失败时报告对应 PR 和错误，保留已有定时检查。
+  唤醒后不重复订阅，先通过 ctl 核对工单当前 head、审查和必需 CI，继续遵守审批、暂停和合并限制。Watch 不授予合并权限。
 
 ## T3 调度记录
 
