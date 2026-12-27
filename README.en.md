@@ -49,8 +49,8 @@ Open your target repository in T3 Code and start in four steps:
    cooldown failover, check your repo's root docs and gate commands, and configure custom Tracks.
 2. **Turn your spec into small Tickets**: once you've worked out the requirements your favorite way, run
    `/babbage-tickets` to break them into atomic GitHub Issues with dependency ordering.
-3. **Let Tower run the dispatch**: invoke `/babbage`, say `list candidates` to see what's ready, `dispatch` to launch
-   parallel Trains, or `open PRs only, do not merge` / `stop` to brake anytime.
+3. **Run a Ticket**. Invoke `/babbage` with the Ticket, Worker, and Verifier. The gate checks the commit and review,
+   then gives you an HTML card with the SHA to check before you decide whether to merge.
 4. **Clean up and tune when needed**: run `/babbage-cleanup` when dead weight accumulates, and `/babbage-retro` after
    a batch to see which models slipped and refine your routing.
 
@@ -151,3 +151,9 @@ The name also nods to *The Empire of Corpses* (*屍者の帝国*), where the gia
   MIT-licensed `principle-boundary-discipline` reference.
 
 Released under the [MIT License](LICENSE).
+
+### Standalone Gen2 installation
+
+Run `./scripts/install-gen2.sh`, then initialize the target repository with
+`~/.agents/babbage-gen2/bin/babbage-gen2-ctl --repo <target-repo> init`.
+See [babbage-gen2](babbage-gen2/SKILL.md) for dispatch. The original installer stays available at `scripts/install.sh`.

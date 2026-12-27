@@ -54,7 +54,7 @@ before each Train launch, **(2)** after closeout/merge, **(3)** at the end of ev
    success, present link, follow [Retire](#3-retire-the-outgoing-tower) and route later stops/decisions to `Gen g+1`.
 
 ```
-[Tower Handover v2] Read <skill-dir>/SKILL.md and <skill-dir>/docs/handover.md, then take over as Tower.
+[Tower Handover v2] Read <skill-dir>/workflow.md and <skill-dir>/docs/handover.md, then take over as Tower.
 Pointer Schema: babbage.handover.pointer.v1
 Skill dir: <absolute path of the main skill directory>
 Generation: Gen <n>
@@ -83,7 +83,7 @@ cleanup is complete; else stay unpinned. Tower retirement never archives the thr
 **Predecessor isolation.** Without an explicit user request, never read, wait on, inspect the queues of, or organize any
 predecessor Tower. Take over from the verified snapshot (or positive-match legacy handover), Project Ledger and
 In-Flight Board. Ignore legacy `Outgoing Tower`, `Outgoing Towers`, `Transferred Trains` and `Transferred Cars` fields.
-1. **Verify & restore.** Read only `SKILL.md`, this file and any listed Project Ledger at cold start (copy `Skill dir:`
+1. **Verify & restore.** Read only `workflow.md`, this file and any listed Project Ledger (copy `Skill dir:`
    verbatim; open refs on demand). Pin & verify `link`/`runtimeMode`
    ([Thread Identity](dispatch-reference.md#thread-identity-self-check)). For `[Tower Handover v2]` or v2 headers
    (`Pointer Schema:`, `Snapshot Path:`, `Snapshot SHA-256:`, identity tuple), verify

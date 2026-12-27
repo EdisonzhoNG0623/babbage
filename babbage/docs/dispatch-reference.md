@@ -148,7 +148,7 @@ or authorized replacement after reconciling the previous Train and its ownership
   use its prefix, `Visual Workflow: yes | no` flag (existing declarations naming `Visual Car` continue to map to
   `Visual Workflow: yes`), capture specifications and workflow.
 - The declaration names a stable `track:<slug>` Track label whose slug matches `^[a-z0-9]+(?:-[a-z0-9]+)*$` and
-  duplicates neither a built-in Track label defined in [Tracks](../SKILL.md#1-tracks) nor another Custom Track's
+  duplicates neither a built-in Track label defined in [Tracks](../workflow.md#1-tracks) nor another Custom Track's
   slug (compared case-insensitively).
 - The slug only serves GitHub filtering; Code slot lookup still matches the literal text inside the brackets.
   Resolve `Code: <TrackName>` and any fallback under [Code Slot Lookup](routing.md#code-slot-lookup).
@@ -212,7 +212,7 @@ precedence:
   to `decisions.tsv` via `handover-state.py append`).
 - **Guardrail precedence.** Existing guardrails always outrank filling to the concurrency cap:
   1. **Collision serialization.** Serialize any overlap under
-     [Collision Checks and Batch State](../SKILL.md#collision-checks-and-batch-state), even when active Trains are
+     [Collision Checks and Batch State](../workflow.md#collision-checks-and-batch-state), even when active Trains are
      below cap.
   2. **Global brake and stop.** Follow [Global Brake and Stop](pr-ops.md#4-global-brake-and-stop): `Stopped` halts
      all dispatches immediately, whereas `PR-only Brake` blocks merges only without changing dispatch boundaries.

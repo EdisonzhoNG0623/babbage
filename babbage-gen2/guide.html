@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Babbage Gen2 · 使用手册</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --ink:var(--foreground,light-dark(#192e35,#ecf2f0));
+  --note:color-mix(in srgb,var(--ink) 74%,transparent);
+  --line:color-mix(in srgb,var(--ink) 18%,transparent);
+  --sea:light-dark(#006e64,#63dfc7);
+  --gold:light-dark(#9a4b09,#ffc085);
+  --wash:color-mix(in srgb,var(--sea) 7%,transparent);
+  --round:var(--radius,12px);
+}
+* {box-sizing:border-box}
+body {margin:0;color:var(--ink);font:15px/1.75 var(--font-sans,system-ui),"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+main {max-width:900px;margin:0 auto;padding-block:16px 36px}
+header,nav,.bar,.flow,.pair {display:flex;align-items:center}
+header {gap:12px}
+h1,h2,h3,p,pre {margin:0}
+h1 {font-size:23px;letter-spacing:-.7px;line-height:1.3}
+h1 span,.accent {color:var(--sea)}
+header small {margin-left:auto;color:var(--note)}
+.logo {width:35px;height:35px;color:var(--sea);flex-shrink:0}
+nav {border-bottom:1px solid var(--line);margin:18px 0 26px;gap:28px}
+button,summary {font:inherit;color:inherit;cursor:pointer}
+button {border:0;background:transparent;padding:0}
+button:focus-visible,summary:focus-visible {outline:3px solid var(--sea);outline-offset:3px}
+nav button {padding:8px 0 10px;color:var(--note);font-weight:550;border-bottom:3px solid transparent;margin-bottom:-1px}
+nav button[aria-selected=true] {border-color:var(--sea);color:var(--sea)}
+h2 {font-size:clamp(23px,3.8vw,33px);line-height:1.35;letter-spacing:-.03em}
+h3 {font-size:18px;line-height:1.45;margin:26px 0 10px}
+.lead {margin:9px 0 20px;color:var(--note);max-width:48em}
+code,pre,.state small {font-family:var(--font-mono,ui-monospace),monospace;font-size:.91em}
+code {color:var(--sea)}
+pre {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+.box {padding:18px 20px;border-radius:var(--round);background:var(--wash);margin:14px 0}
+.bar {justify-content:space-between;gap:12px;margin-bottom:10px;color:var(--sea);font-weight:650}
+.copy {font-size:13px;border:1px solid color-mix(in srgb,var(--sea) 38%,transparent);padding:4px 12px;border-radius:7px;flex-shrink:0}
+.copy:hover,.state:hover,summary:hover {background:var(--wash)}
+.steps {list-style:none;padding:0;margin:0;counter-reset:step}
+.steps li {position:relative;padding:0 0 16px 40px;counter-increment:step}
+.steps li:before {content:counter(step);position:absolute;top:1px;left:0;width:26px;height:26px;line-height:26px;text-align:center;background:var(--wash);border-radius:50%;color:var(--sea);font-weight:650}
+.steps li:not(:last-child):after {content:"";position:absolute;left:13px;top:33px;bottom:5px;border-left:1px solid var(--line)}
+.steps p,.hint,.row p {color:var(--note);font-size:14px}
+.caution {border-left:3px solid var(--gold);padding-left:14px;margin:6px 0 24px}
+.caution b {color:var(--gold)}
+details {border-top:1px solid var(--line);padding-bottom:2px}
+summary {font-weight:600;list-style:none;padding:13px 0;display:flex;justify-content:space-between;gap:10px;align-items:center}
+summary::-webkit-details-marker {display:none}
+summary:after {content:"+";font:22px/1 monospace;color:var(--sea)}
+details[open] summary:after {content:"−"}
+details>p:last-child {margin-bottom:16px}
+.row {display:grid;grid-template-columns: minmax(110px,25%) 1fr;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
+.row b {font-size:14px}
+.flow {gap:6px;justify-content:center;margin:10px 0}
+.state {flex:1;min-width:0;border:1px solid var(--line);border-radius:var(--round);padding:12px 4px;font-weight:650;line-height:1.5}
+.state small {display:block;font-size:11px;color:var(--note);font-weight:500;margin-top:3px}
+.state[aria-pressed=true] {border-color:var(--sea);color:var(--sea);background:var(--wash);box-shadow:inset 0 0 0 1px var(--sea)}
+.arrow {color:var(--note)}
+.route {text-align:center;font-size:14px;color:var(--gold);padding:5px 0}
+#inspect {min-height:135px}
+#inspect p {margin:5px 0}
+.pair {gap:20px;align-items:stretch}
+.pair>div {flex:1;min-width:0}
+.org {display:grid;grid-template-columns:1fr 1fr;gap:28px 22px;margin:26px 0}
+.role {border:1px solid var(--line);border-radius:var(--round);padding:15px;text-align:center;position:relative}
+.role b,.role small {display:block}
+.role small {color:var(--sea);font-size:13px}
+.role p {font-size:14px;color:var(--note);margin-top:5px}
+.center {grid-column:1/-1;width:58%;justify-self:center}
+.center:first-child {background:var(--wash);border-color:var(--sea)}
+.center:after,.role:nth-child(n+3):before {content:"";position:absolute;left:50%;height:28px;border-left:1px solid var(--note);top:100%}
+.role:nth-child(2):after {height:14px}
+.role:nth-child(n+3):before {top:-15px;height:14px;border-top:1px solid var(--note);width:calc(50% + 13px)}
+.role:last-child:before {left:auto;right:50%;border-left:none;border-right:1px solid var(--note)}
+footer {border-top:1px solid var(--line);margin-top:20px;padding-top:14px;font-size:12px;color:var(--note)}
+@media(max-width:580px){
+ main {width:calc(100% - 24px)}
+ header small {display:none}
+ nav {gap:0;justify-content:space-between;font-size:14px;margin:14px 0 20px}
+ .box {padding:15px}
+ .row {display:block}
+ .pair {display:block}
+ .flow {flex-direction:column;gap:2px}
+ .state {width:100%;display:flex;justify-content:space-between;align-items:center;padding:9px 12px}
+ .state small {margin:0}
+ .arrow {transform:rotate(90deg);line-height:1.25}
+ .org {column-gap:12px}
+ .role {padding:12px 7px}
+ .center {width:88%}
+ .role:nth-child(n+3):before {width:calc(50% + 8px)}
+}
+@media print {nav,.copy {display:none} [role=tabpanel][hidden] {display:block;break-before:page}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg class="logo" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.8" aria-hidden="true">
+<path d="M8 10v16M8 19h8q10 0 10-10"/><circle cx="8" cy="6" r="4"/><circle cx="8" cy="30" r="4"/><circle cx="26" cy="6" r="4"/><path d="m19 27 4 4 10-11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<h1>Babbage <span>Gen2</span></h1><small>T3 Code 使用手册</small>
+</header>
+<nav role="tablist" aria-label="手册章节">
+<button role="tab" id="start" aria-controls="guide" aria-selected="true">怎么用</button>
+<button role="tab" id="how" aria-controls="principles" aria-selected="false">流程图</button>
+<button role="tab" id="team" aria-controls="org" aria-selected="false">外企分工对照</button>
+</nav>
+<section id="guide" role="tabpanel" aria-labelledby="start">
+<h2>一个模型写，两个不同家族的模型审，你决定是否合并。</h2>
+<p class="lead">在 T3 里打开目标仓库，用 <code>/babbage-gen2</code> 交代一件事。写清楚要改什么、能动哪些文件、怎样才算做完。下面用“登录过期”举例。</p>
+<div class="box">
+<div class="bar">发给 T3 的示例<button class="copy" data-copy="request">复制示例</button></div>
+<p id="request">/babbage-gen2 登录凭证过期后，接口应返回 401。请修复这个问题，并补一条测试。只改 src/auth/*.py 和 tests/test_auth.py，用 pytest -q tests/test_auth.py 验收。按已配置的路由安排一位开发和两位独立复核人。最多返工两次，最后把改动发给我确认。</p>
+</div>
+<p class="hint">请把示例里的路径、测试命令和模型换成你项目实际用的。写代码和审代码的模型要来自不同家族。</p>
+<h3>发出去以后，你要做什么？</h3>
+<ol class="steps">
+<li><b>第一次用，确认准备合入哪个分支</b><p>先在目标仓检出这个分支。Gen2 会创建 <code>.babbage/</code>。如果它更新了 <code>.gitignore</code>，合并前记得提交这处变更。</p></li>
+<li><b>等开发和两位复核人完成工作</b><p>Worker 在单独的工作目录里改代码、跑测试并提交。脚本复查改动和测试结果，过关后，两位 Verifier 分别审查同一提交的差异。</p></li>
+<li><b>打开审批卡，先看结论，再看改动</b><p>确认改动符合预期后，核对完整的提交编号（SHA），明确告诉 T3 可以合并哪一版。默认通过 GitHub 或 Gitea PR 合并，登记的 CI 必须全部通过。选择中止会删除这张工单的临时分支和工作目录。</p></li>
+</ol>
+<p class="caution"><b>收到卡片也可能是因为返工次数用完了。</b> 先看退回原因。返工升级、缺少独立审核通过记录或缺少已验证 SHA 时，审批命令不可用。需要保留的改动请在中止前另存。</p>
+<h3>原版的四个配套技能还要用吗？</h3>
+<p>日常派单用 <code>/babbage-gen2</code>。下面四个入口按需使用。原版已开工的批次继续由原版收尾。</p>
+<div class="row"><b>配模型</b><p><code>/babbage-gen2-setup</code> 导入路由表，检查账号冷却状态，配置 GitHub 或 Gitea 和必跑的 CI 检查。</p></div>
+<div class="row"><b>拆需求</b><p><code>/babbage-gen2-tickets</code> 把需求拆成工单，列出先后顺序和允许改动的文件。你确认后，可以发布到 GitHub 或 Gitea。</p></div>
+<div class="row"><b>清代码</b><p><code>/babbage-gen2-cleanup</code> 先列出可以删除的代码和理由。你选定范围后，脚本会拦下新增代码或修改文件权限的提交。</p></div>
+<div class="row"><b>做复盘</b><p><code>/babbage-gen2-retro</code> 汇总测试失败和审查退回的原因，也能查到每次登记的线程和模型实例。</p></div>
+<h3>想自己查进度或操作命令行？</h3>
+<p>用 <code>./scripts/install-gen2.sh</code> 独立安装 Gen2。首次配置 PR 交付时，运行 <code>init --required-ci build --required-ci test</code>，把示例名称换成仓库实际要求的检查名。再次配置时请一次列全。先用 <code>route check</code> 确认路由，再用 <code>submit --auto-route</code> 入库。</p>
+<p>探索与运行任务成功后进入 <code>COMPLETED</code>。它们按独占任务执行。T3 调度器用 <code>execution</code> 登记实际线程、实例和超时记录。</p>
+<details><summary>本机命令与审批卡位置</summary>
+<p>在目标仓根目录打开终端。下面的 <code>auth-expiry</code> 是示例工单号，使用时换成实际编号。</p>
+<div class="box"><div class="bar">查看进度<button class="copy" data-copy="commands">复制命令</button></div>
+<p>命令从已注册的 Gen2 技能链接查找安装目录。若安装时自定义了技能目录，请设置 <code>BABBAGE_GEN2_SKILLS_DIR</code>，或直接设置 <code>BABBAGE_GEN2_INSTALL_DIR</code>。</p>
+<pre id="commands">GEN2_SKILL="${BABBAGE_GEN2_SKILLS_DIR:-$HOME/.agents/skills}/babbage-gen2"
+if [ -n "${BABBAGE_GEN2_INSTALL_DIR:-}" ]; then
+  CTL="$BABBAGE_GEN2_INSTALL_DIR/bin/babbage-gen2-ctl"
+else
+  CTL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True).parent / "bin/babbage-gen2-ctl")' "$GEN2_SKILL")"
+fi
+"$CTL" --repo "$PWD" status
+"$CTL" --repo "$PWD" status auth-expiry</pre></div>
+<p>审批卡在 <code>.babbage/reports/auth-expiry.html</code>。本机独立安装时，用上面的 CTL 调用门禁。下面两条命令二选一，合并前请替换 SHA。</p>
+<div class="box"><pre>"$CTL" --repo "$PWD" approve auth-expiry --sha &lt;完整的提交编号&gt;
+"$CTL" --repo "$PWD" abort auth-expiry</pre></div>
+<p>用 <code>forge create-pr</code> 登记并发布验证过的提交。PR 目标、分支和 SHA 会再次核对。显式选本地交付时，合并前还会核对目标仓工作区。</p></details>
+<details><summary>工单 JSON 示例与模型家族</summary>
+<p>平时由技能整理工单。手动提交时，把下面的示例保存为 <code>.babbage/inbox/ticket.json</code>。同一个工单号只能提交一次。依赖填在 <code>blocked_by</code>，值为前置工单 ID 列表。提交时遇到未知字段会报错。</p>
+<div class="box"><div class="bar">TicketSpec<button class="copy" data-copy="ticket">复制 JSON</button></div>
+<pre id="ticket">{
+  "task_id": "auth-expiry",
+  "title": "登录凭证过期后返回 401",
+  "description": "修复过期判断，并补一条测试。",
+  "worker_model": "gpt-6.2-sol",
+  "verifier_models": ["claude-sonnet-5-5", "gemini-3-pro"],
+  "delivery_mode": "pr",
+  "review_mode": "dual",
+  "allowed_paths": ["src/auth/*.py", "tests/test_auth.py"],
+  "test_commands": ["pytest -q tests/test_auth.py"],
+  "max_retries": 2
+}</pre></div>
+<p>脚本按模型名前缀识别家族。Claude 属于 Anthropic，GPT、o1、o3、o4 和 Codex 属于 OpenAI，Gemini 属于 Google，DeepSeek 自成一族，Qwen 属于阿里。无法识别的模型会在预检时被拦下。清扫工单自动路由默认单审，显式选择 <code>--review-mode dual</code> 时，Worker 和两位审查员须来自三个模型家族，否则路由失败。</p>
+<p>最多可重试 0 到 5 次，默认 2 次。每条测试命令默认最多执行 300 秒，可用 <code>BABBAGE_TEST_TIMEOUT_SECONDS</code> 设置正数秒数。测试命令由本机 Shell 执行，请先核对内容。</p>
+</details>
+<details><summary>常用命令</summary>
+<div class="row"><code>init</code><p>初始化目标仓，创建运行目录，更新 Git 忽略规则。</p></div>
+<div class="row"><code>submit --ticket &lt;文件&gt;</code><p>检查工单格式并登记。</p></div>
+<div class="row"><code>preflight &lt;编号&gt;</code><p>核对模型家族，创建工作目录和分支。</p></div>
+<div class="row"><code>next &lt;编号&gt;</code><p>告诉调度线程下一步做什么，按需生成任务说明或审批卡。</p></div>
+<div class="row"><code>gate-worker &lt;编号&gt;</code><p>核对提交、改动范围和测试结果。</p></div>
+<div class="row"><code>gate-verifier &lt;编号&gt;</code><p>核对审查报告，检查代码和分支是否被改动。</p></div>
+<div class="row"><code>status [编号]</code><p>查看指定工单。省略编号时列出全部工单。</p></div>
+<div class="row"><code>approve &lt;编号&gt; --sha &lt;SHA&gt;</code><p>合并你确认的提交，清理临时分支和工作目录。</p></div>
+<div class="row"><code>abort &lt;编号&gt;</code><p>中止尚未结束的工单，丢弃临时工作目录和分支。</p></div>
+</details>
+</section>
+<section id="principles" role="tabpanel" aria-labelledby="how" hidden>
+<h2>一张工单怎样走到合并？</h2>
+<p class="lead">点选任一步，查看脚本会检查什么，以及下一步可能去哪儿。</p>
+<div class="flow" id="pathA"></div>
+<div class="route">↓ 换一个模型审查这次提交</div>
+<div class="flow" id="pathB"></div>
+<div class="route">↶ 检查失败或审查退回，还有次数就回到「写代码」</div>
+<div class="flow" id="pathC"></div>
+<div id="inspect" class="box" aria-live="polite"></div>
+<h3>为什么返工要开新线程？</h3>
+<p>假设审查人发现测试只覆盖了有效凭证。下一轮 Worker 会看到工单和“请补过期凭证的测试”，不用再读上一轮的聊天记录。它仍在同一个 Git 工作目录里继续修改，之前写的代码还在。这就是这里说的 Ralph Loop。</p>
+<div class="pair">
+<div><h3>写完后，脚本查五件事</h3><ol>
+<li>交接文件格式正确，工单号一致。</li><li>工作目录没有未提交的改动。</li><li>新提交基于起始版本，编号和交接记录一致。</li><li>所有改动都在允许范围内。</li><li>逐条运行工单里的测试，再核对工作目录和分支。</li></ol></div>
+<div><h3>审完后，脚本再核对</h3>
+<p>审查人只写报告。脚本检查工作目录、HEAD 和任务分支，再核对报告里的工单号和提交编号。退回时必须写明至少一个问题。</p>
+<p class="caution" style="margin-top:14px">如果代码被动过，或报告格式有误，工单停在审查阶段。先查明原因，再继续。</p></div>
+</div>
+<details><summary>工单、代码和审查记录存在哪里？</summary>
+<p>目标仓根目录下的 <code>.babbage/</code> 仅供当前用户访问，初始化时会加入 Git 忽略列表。</p>
+<div class="row"><code>state.db</code><p>SQLite 保存状态、重试次数、交接内容和 SHA-256 摘要。写入使用短事务，耗时测试在事务外执行。</p></div>
+<div class="row"><code>worktrees/</code><p>每张工单各有一个 Git 工作目录，绑定临时分支。</p></div>
+<div class="row"><code>prompts/</code><p>当轮发给 Worker 和 Verifier 的说明。</p></div>
+<div class="row"><code>inbox/</code><p>暂存工单和两条线程交回的 JSON 文件。</p></div>
+<div class="row"><code>reports/</code><p>可在浏览器打开的 HTML 审批卡。</p></div>
+<div class="row"><code>locks/</code><p>同一工单一次只处理一个操作。不同工单能同时测试，合并时共用一把锁。</p></div>
+</details>
+</section>
+<section id="org" role="tabpanel" aria-labelledby="team" hidden>
+<h2>把这次改动当成一次产品变更</h2>
+<p class="lead">你是业务负责人，要求登录过期后返回 401。项目协调员安排开发和复核，最后把改了什么、谁审过、还有什么问题交给你。</p>
+<div class="org" aria-label="项目分工图">
+<div class="role center"><small>业务负责人 · 你</small><b>定需求，做最终决定</b><p>“我要确认过期凭证会被拒绝。”</p></div>
+<div class="role center"><small>项目协调员 · /babbage-gen2</small><b>分派任务，跟进结果</b><p>按流程找人开发和复核，等你签字。</p></div>
+<div class="role"><small>开发工程师 · Worker</small><b>改代码，补测试</b><p>“我修了过期判断，测试也跑过了。”</p></div>
+<div class="role"><small>独立复核人 · Verifier</small><b>查改动，提问题</b><p>“过期的情况测了，那有效凭证还能用吗？”</p></div>
+</div>
+<h3>谁负责把关？</h3>
+<p>把 <code>ctl.py</code> 想成公司的审批系统。协调员能派单，工程师能交件，复核人能退回，只有你能决定是否接受这个版本。</p>
+<div class="row"><b>变更申请单</b><p><code>TicketSpec</code> 写清需求、可改的文件和验收方法。申请只涉及登录，就不能顺手改付款模块。</p></div>
+<div class="row"><b>项目副本</b><p><code>Worktree</code> 像一份单独的工作稿。工程师在这里修改，主分支等你批准后才接收改动。</p></div>
+<div class="row"><b>交付前检查</b><p><code>gate-worker</code> 像自动验收。还有改动没提交、改动超出范围或测试没通过，系统会说明原因。</p></div>
+<div class="row"><b>交叉复核</b><p><code>gate-verifier</code> 核对复核人看的版本。写和审分给不同家族的模型，就像请另一个团队来复核。</p></div>
+<div class="row"><b>返工与上报</b><p>开发检查失败和复核退回共用次数。允许返工两次时，第三次失败就交给你处理。</p></div>
+<div class="row"><b>签批版本</b><p>审批卡像签批单，SHA 是版本号。你同意的是这一版。签字前如果有人换了稿，系统会拒绝合并。</p></div>
+</section>
+<footer>Babbage Gen2 · 本机使用手册　/　T3 Code · Git · SQLite <br>项目采用 MIT 许可。原项目致谢 Matt Pocock 的 codebase-design 与 Cursor 的 pstack。</footer>
+</main>
+<script>
+const tabs = Array.from(document.querySelectorAll('[role=tab]'));
+function showTab(tab) {
+  for (const item of tabs) {
+    const active = item === tab;
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+    document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
+  }
+}
+tabs.forEach((tab, index) => {
+  tab.onclick = () => showTab(tab);
+  tab.onkeydown = event => {
+    const keys = {ArrowLeft:(index+2)%3, ArrowRight:(index+1)%3, Home:0, End:2};
+    if (!(event.key in keys)) return;
+    event.preventDefault();
+    const next = tabs[keys[event.key]];
+    next.focus();
+    showTab(next);
+  };
+});
+showTab(tabs[0]);
+const stages = [
+ ['登记工单','PENDING','脚本先核对工单格式。预检时如果模型家族重复，工单直接中止。','写代码或中止'],
+ ['写代码','DISPATCHED','Worker 在独立工作目录中提交改动。检查失败时，下一轮会收到退回原因。次数用完就交给你处理。','重新尝试、检查通过、等你决定或中止'],
+ ['检查通过','IMPLEMENTED','代码已经通过工单规定的检查。脚本记录完整 SHA，接下来按这个版本生成差异和审查说明。','独立审查或中止'],
+ ['独立审查','VERIFYING','独立复核全部通过后交给你。若复核人要求返工，脚本会清除上次的可合并编号，带着问题清单重新派单。','写代码、等你决定或中止'],
+ ['等你决定','AWAITING_HUMAN','审查通过和返工次数用完都会到这里。先看卡片上的结论与原因。只有审查全部通过且 SHA 已验证，才能合并。','核对版本后合并，或中止'],
+ ['合并完成','MERGED','你已确认具体版本。脚本确认 PR 已合并并读回实际合并 SHA，随后清理临时分支和工作目录。','流程结束'],
+ ['中止','ABORTED','预检失败会中止工单。你也可以在合并前主动中止，脚本会清理临时分支和工作目录。','流程结束']
+];
+const buttons = [];
+function inspect(index) {
+  buttons.forEach((button,i) => button.setAttribute('aria-pressed',String(i===index)));
+  const [label,id,description,next] = stages[index];
+  const box = document.getElementById('inspect');
+  box.innerHTML = '<b class="accent">'+label+' · '+id+'</b><p>'+description+'</p><div class="hint">下一步　'+next+'</div>';
+}
+stages.forEach(([label,id],index) => {
+  const parent = document.getElementById(index<3?'pathA':index<6?'pathB':'pathC');
+  if (parent.children.length) {
+    const arrow = document.createElement('span');
+    arrow.className = 'arrow';
+    arrow.textContent = '→';
+    parent.append(arrow);
+  }
+  const button = document.createElement('button');
+  button.className = 'state';
+  button.innerHTML = label+'<small>'+id+'</small>';
+  button.onclick = () => inspect(index);
+  parent.append(button);
+  buttons.push(button);
+});
+document.getElementById('pathC').insertAdjacentHTML('afterbegin','<span class="hint">预检失败，或你在合并前叫停 → </span>');
+inspect(4);
+document.querySelectorAll('.copy').forEach(button => {
+  const label = button.textContent;
+  button.onclick = async () => {
+    const target = document.getElementById(button.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(target.innerText);
+      button.textContent = '已复制';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      button.textContent = '已选中，请手动复制';
+    }
+    setTimeout(() => button.textContent = label, 2500);
+  };
+});
+</script>
+</body>
+</html>

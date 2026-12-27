@@ -1,0 +1,3 @@
+interface:
+  display_name: "Babbage Gen2 Tickets"
+  short_description: "Slice requirements into DAG tickets and publish to GitHub/Gitea"

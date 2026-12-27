@@ -182,7 +182,7 @@ def build_pointer(snap: dict, snap_path: pathlib.Path) -> str:
         ("Launch Request ID", snap["launchRequestId"]), ("Snapshot Path", check_str(str(snap_path.resolve()), "snapshot path")),
         ("Snapshot SHA-256", snap["sha256"]), ("As Of", snap["as_of"]), ("Batch State", snap["Batch State"]), ("Target Base", snap["Target Base"]),
     )
-    lines = [f"[Tower Handover v2] Read {snap['Skill dir'].rstrip('/')}/SKILL.md and {snap['Skill dir'].rstrip('/')}/docs/handover.md, then take over as Tower.", *(f"{k}: {v}" for k, v in req_pairs)]
+    lines = [f"[Tower Handover v2] Read {snap['Skill dir'].rstrip('/')}/workflow.md and {snap['Skill dir'].rstrip('/')}/docs/handover.md, then take over as Tower.", *(f"{k}: {v}" for k, v in req_pairs)]
     fits = lambda ls: len((t := "\n".join(ls) + "\n").splitlines()) <= POINTER_MAX_LINES and len(t) <= POINTER_MAX_CHARS
     require(fits(lines), "required pointer exceeds limit")
     optional = ([f"Project Ledger: {snap['Project Ledger']}"] if is_present(snap["Project Ledger"]) else []) + [f"{lbl}: {len(snap[key])}" for lbl, key in POINTER_COUNTS if snap[key]]

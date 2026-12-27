@@ -13,9 +13,10 @@
 
 ## 提交前检查
 
-运行仓库统一门禁脚本（CI 使用同一入口）：
+安装测试依赖，再运行与 CI 相同的检查脚本。
 
 ```bash
+python3 -m pip install pytest
 ./scripts/check.sh
 ```
 

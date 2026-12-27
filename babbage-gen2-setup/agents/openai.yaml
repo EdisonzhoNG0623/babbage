@@ -1,0 +1,3 @@
+interface:
+  display_name: "Babbage Gen2 Setup"
+  short_description: "Configure Gen2 routing, account pools, and GitHub/Gitea forge"

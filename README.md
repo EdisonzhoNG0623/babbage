@@ -44,8 +44,8 @@ git clone https://github.com/321sssrt-bit/babbage.git ~/.agents/babbage
    顺便检查仓库根文档和门禁命令，也可按项目配置自定义专属轨。
 2. **把需求拆成小工单**：用你最顺手的方式把需求聊清后，运行 `/babbage-tickets`，拆出一张张带依赖顺序的
    GitHub Issue。
-3. **启动塔台干活**：唤起 `/babbage`，说 `盘点` 看现在能做什么，说 `发车` 开始并发推进，说 `只出 PR 别合`
-   或 `叫停` 随时刹住。
+3. **执行工单**：唤起 `/babbage`，指定工单、Worker 和 Verifier。门禁验证提交和审查结果后会给出 HTML 卡片，
+   由你核对 SHA 并决定是否合并。
 4. **按需大扫除和复盘**：存量废代码多了跑一次 `/babbage-cleanup`，用一阵子后跑 `/babbage-retro` 看看哪个模型掉链子、
    顺手调优配模。
 
@@ -129,3 +129,8 @@ Tower 会按活的性质派出四种车：**代码车**（独立 worktree 写码
   `principle-boundary-discipline`。
 
 基于 [MIT License](LICENSE) 开源。
+
+### Gen2 独立安装
+
+运行 `./scripts/install-gen2.sh`，然后用 `~/.agents/babbage-gen2/bin/babbage-gen2-ctl --repo <目标仓> init` 初始化。
+入口为 [babbage-gen2](babbage-gen2/SKILL.md)。旧版继续通过 `scripts/install.sh` 安装，两套技能可同时使用。

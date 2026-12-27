@@ -1,7 +1,7 @@
 # Dispatch Brief Template
 
 Single source of truth for the Dispatch Brief field contract across `Code Train`, `Read-only Train`, `Sweeper` and
-`Runner Train`. Follow [Dispatch](../SKILL.md#3-dispatch) and
+`Runner Train`. Follow [Dispatch](../workflow.md#3-dispatch) and
 [Dispatch Boundaries](dispatch-reference.md#dispatch-boundaries) when preparing a Brief.
 
 - **Dispatch-time facts only.** Include only the heading, header keys, sections and item labels defined below for the

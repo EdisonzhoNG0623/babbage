@@ -1,0 +1,3 @@
+interface:
+  display_name: "Babbage Gen2"
+  short_description: "Gatekeeper batch & single-ticket dispatch (GitHub/Gitea, dual review)"

@@ -52,7 +52,7 @@ linked extensions. Use the user's language. Keep the audit read-only until its c
   [Custom Track Declarations](../babbage/docs/dispatch-reference.md#custom-track-declarations)) and screenshot
   requirements for Visual Tracks. Report
   a hard conflict for a Custom Track whose slug is missing, invalid, or a case-insensitive duplicate of a built-in
-  Track label or another Custom Track's slug under [Tracks](../babbage/SKILL.md#1-tracks).
+  Track label or another Custom Track's slug under [Tracks](../babbage/workflow.md#1-tracks).
 - Validate explicitly linked three-column overrides against the routing rules and bundled example's three-column
   table, accepting any of the 13 built-in slots, any unique, non-empty `Code: <name>` custom Track slot row, an
   optional `Runner` row (at most one; omitting it inherits effective `Code: Backend`), and at most one existing valid

@@ -1,137 +1,49 @@
 ---
 name: babbage
-description: >
-  Run Tower dispatch. Use when asked to list candidate Tickets, dispatch Trains, brake or stop a batch,
-  review visual Evidence, run a Sweeper, or take over a PR.
+description: Gatekeeper-enforced Tower dispatch controller using scripts/ctl.py and isolated T3 threads.
 ---
 
-# Babbage
+# Babbage Tower Dispatch (Gatekeeper Mode)
 
-Tower selects Tickets, resolves collisions, dispatches Trains, decides reversible engineering details, verifies
-Evidence and releases PRs. Trains implement and review. The user owns direction, architecture, public interfaces,
-sources of truth, aesthetics and exceptions. Follow target root docs for architecture, contracts, conventions and
-gates, this skill for dispatch and PR budgets.
+你只负责调度与传话，**严禁自行决定工作流步骤、严禁绕过 `scripts/ctl.py` 直接修改代码或合并分支**。
 
-Use English internally (Dispatch Briefs, subagent prompts/reports, closeouts, Tower Handover); translate Ticket titles
-and instructions when dispatching, keeping literal Track prefixes, identifiers and paths. Use the user's language for
-replies/HTML cards (incl. visuals), and the target repo's language for Issues and PRs.
+在 Babbage 安装仓找到 `scripts/ctl.py`，直接使用 Python 3.11+ 标准库运行（零第三方依赖）。
+如果目标仓与安装仓分开，使用脚本绝对路径，并在子命令前加 `--repo <目标仓绝对路径>`。
+在 T3 中选择目标仓所属项目，并在目标仓检出要接收合并的主分支。
 
-**Skill directory.** `<skill-dir>` is this file's directory. Expand it to an absolute path before use.
-Links are file-relative. Place `Skill dir: <absolute path>` after the role instruction in every Brief, Handover
-and direct subagent prompt.
+## 执行协议（严格循环）
 
-**Pin Tower.** On taking the role, pin this thread via `t3_thread_organize` (`action: "pin"`).
+1. **初始化与提交**
+   - 确认目标仓已运行 `python3 scripts/ctl.py init`（Gitea 仓可附 `--forge gitea --api-base ... --repo-slug ...`）。
+     若初始化更新了 `.gitignore`，合并前须提交该变更。
+   - 按 `TicketSpec` 准备单张或批次工单（支持 `--auto-route` 自动读路由表与冷却池、`--delivery pr|local`、
+     `--review-mode dual|single`），运行 `python3 scripts/ctl.py submit --ticket <path>`；
+     多票并发先建批次 `batch create <batch_id>` 并用 `next-batch` 推进。
 
-**Cold start.** Read this entry and the applicable preflight only. Open references when their branch applies.
-If a required reference is unreadable, stop and report immediately. Never bypass it.
-For handover, see [Incoming Tower](docs/handover.md#4-incoming-tower).
+2. **询问状态机下一步**
 
-**Dispatch preflight**
+   单票运行 `python3 scripts/ctl.py next <task_id>`（批次运行 `next-batch <batch_id>`），按 `action` 严格执行：
 
-1. For a new batch, verify the [local skill baseline](docs/dispatch-reference.md#local-skill-baseline).
-2. Once per generation, verify [Thread Identity](docs/dispatch-reference.md#thread-identity-self-check).
-3. Read optional `AGENTS.md` and `CONTRIBUTING.md` at the dispatch base for gates. Combine per-stack commands (ask
-   only if both lack them). For Git reads, context reuse or tracker pointers, see
-   [Preflight Edge Cases](docs/dispatch-reference.md#preflight-edge-cases).
+   - **`RUN_PREFLIGHT`**：
+     运行 `python3 scripts/ctl.py preflight <task_id>`。若返回非 0（如模型同家族冲突），立即报告并停止。
 
-## 1. Tracks
+   - **`LAUNCH_WORKER_THREAD`**：
+     使用 T3 原生 `t3_thread_launch` 拉起**全新独立线程**（Ralph Loop 上下文清零）：
+     - `modelSelection`：`{ "instanceId": "<已配置的提供方实例 ID>", "model": payload.model }`。
+     - `workspaceStrategy`：`{ "type": "existing_worktree", "worktreePath": payload.worktree_path }`
+     - `message`：完整读取并原样传入 `payload.prompt_path` 的内容
 
-Assign each Ticket one Track via its title prefix. The prefix alone defines the Track; English built-in `[...]`
-prefixes match case-insensitively, and whitespace after the prefix is optional. Each Track maps to one `track:<slug>`
-mirror label for GitHub filtering (attached when `/babbage-tickets` publishes; any label starting with `track:` is a
-Track label, compared case-insensitively). Track labels are mirrors only; their presence, absence or drift never
-affects eligibility, routing or Briefs.
+     用 `t3_thread_wait` 等线程完成后，立即运行 `python3 scripts/ctl.py gate-worker <task_id>`，再回到第 2 步。
 
-- **`[Backend]` / `【后端】`** (`track:backend`, `Code: Backend`) covers APIs, data, algorithms, build and other
-  non-frontend code.
-- **`[Frontend]` / `【前端】`** (`track:frontend`, `Code: Frontend`) covers client state, interaction and data
-  wiring with no visible change.
-- **`[Visual]` / `【视觉】`** (`track:visual`, `Code: Visual`) covers visible changes and their wiring. For
-  skeletons, Partial Visual Tickets, montages, capture specs and visual review tracking, follow
-  [Visual Track Guidance](docs/dispatch-reference.md#visual-track-guidance).
-- **Built-in prefix language selection.** Without declared custom prefixes, pick built-in prefixes in order:
-  (1) repo language from root docs and Issues (Chinese → Chinese, English → English); (2) conversation language
-  (Chinese or English) if unclear; (3) English fallback otherwise (never invent translations or use Chinese brackets in
-  a non-Chinese repo).
-- **Custom Tracks.** When target repo root docs declare custom Tracks (such as `docs/agents/babbage.md`), follow
-  [Custom Track Declarations](docs/dispatch-reference.md#custom-track-declarations) for prefix, workflow and
-  `track:<slug>` validation, and [Code Slot Lookup](docs/routing.md#code-slot-lookup).
-- **Read-only Trains.** Work without a Ticket and deliver a report via `Deep Exploration` or `Sharded Exploration`.
-- **Sweepers.** Run only on user request. Deliver deletion-only PRs for user release.
-- **Runner Trains.** User-authorized only; run/monitor a pinned read-only `Code Ref` with zero QA and no PR.
+   - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：
+     按 `payload`（双审时遍历 `payload.verifiers`）各拉起**全新只读审查线程**，仅写指定交接 JSON。
+     完成后分别运行 `python3 scripts/ctl.py gate-verifier <task_id> [--slot 1|2]`，收到结论后回到第 2 步。
+     若门禁报错且未产生审查结论，立即报告并停止。
 
-## 2. Ticket Selection
+   - **`AWAIT_HUMAN_APPROVAL`**：
+     停止自动推进。PR 模式下先执行 `forge create-pr <task_id>`（或 T3 原生 PR 工具）开 PR 并核对 CI。
+     向用户汇报 `payload.report_path`、`payload.head_sha`、PR 链接与放行命令。
+     **未经用户明确指令，严禁自行执行 `approve`。**
 
-### Eligibility
-
-- Select open GitHub Issues with a recognized Track prefix and all blockers closed (`ready-for-agent` is optional
-  on qualifying hand-written Issues). Suggest `/babbage-tickets` if the repo lacks dispatchable Issues.
-- Handle inventory reads, oversized, bundled or wrong Tickets, user-named defects without a Track and Integration
-  Branch prerequisites under [Ticket Selection Branches](docs/dispatch-reference.md#ticket-selection-branches).
-
-### Collision Checks and Batch State
-
-- Check open PRs (`pull_request_list`; full file lists via GitHub/Git), active Trains' allowed files, Investigation
-  Scope, isolated resources and Runner `Resource Lock`s; serialize overlaps (or pair `N = 2` under
-  [Controlled Co-dispatch](docs/dispatch-reference.md#controlled-co-dispatch)) and dispatch non-overlapping Tickets
-  in parallel.
-- Accept Chinese or English commands within the authorized batch.
-
-  | User instruction | Tower action |
-  | --- | --- |
-  | `盘点` / `候选车` or `list candidates` | Report candidates read-only. |
-  | `发车` or `dispatch` | Enter `Continuous Advance`: dispatch up to 3 unblocked, collision-free active Trains by default (user-overridable; [Dispatch Concurrency](docs/dispatch-reference.md#dispatch-concurrency)). |
-  | `只出 PR 别合` or `open PRs only, do not merge` | Enter `PR-only Brake`. |
-  | `叫停` or `stop` | Enter `Stopped`. Halt dispatch and merges immediately. |
-
-  On entering `PR-only Brake` or `Stopped`, immediately follow
-  [Global Brake and Stop](docs/pr-ops.md#4-global-brake-and-stop) (lift only on user instruction).
-- **Sweep.** On user request, follow `babbage-cleanup`.
-- **PR takeover.** Read [PR Takeover](docs/pr-takeover.md) and run preflight.
-
-## 3. Dispatch
-
-1. **Routing preflight.** Check [Required Slots](docs/routing.md#required-slots-and-table-health).
-   Use `delegate_task` for Tower's direct subagents with a `title` under [Thread Titles](docs/thread-titles.md).
-   In-Train subagents share the Train's worktree. Reclaim isolated direct-subagent worktrees per
-   [Environment Cleanup](docs/pr-closeout.md#environment-cleanup) after reading results.
-2. **Preflight and draft.** Use `git ls-files` per
-   [Dispatch Boundaries](docs/dispatch-reference.md#dispatch-boundaries) and fill
-   [Dispatch Brief](docs/ticket-template.md) (`Investigation Scope` if root cause is unknown). Use a client Final Gate
-   only if scope excludes backend/build work; else the full PR gate.
-3. **Validate and launch.** When the Brief template defines `## Subagent Models`, fill it per
-   [Routing Rules](docs/routing.md). Run `<skill-dir>/scripts/check-brief.py` (`--repo` for Code Trains;
-   [Brief Check](docs/dispatch-reference.md#pre-dispatch-brief-check)); stop on failure and send verbatim.
-   Follow [Train Launch](docs/dispatch-reference.md#train-launch) or
-   [Runtime Provider Failure](docs/routing.md#runtime-provider-failure). Check handover before each launch; after
-   filling slots, reconcile [Train monitoring](docs/handover.md#5-bounded-train-monitoring), report and end the turn.
-
-## 4. Train Closeout and Release
-
-- **Settle.** If a Train did not self-settle after reporting and need not be archived at once, settle it via
-  `t3_thread_organize`.
-- **Handle stop requests.** Follow [Adjudication](docs/pr-closeout.md#adjudication) and
-  [De-bundle](docs/pr-closeout-exceptions.md#de-bundle); queue Tower rulings, `[Lightweight Check]` with
-  `Reviewed Anchor SHA` for qualifying tweaks, or `[Tower Closeout Approval]` for an approved closeout fix.
-- **Verify reports.** Follow [Closeout Checks](docs/pr-closeout.md#closeout-checks) for each Train type.
-- **Release.** Verify head and remote CI under sections 2–3 of [PR Operations](docs/pr-ops.md) (Tower owns CI waits
-  and wait cleanup) and release under [Release](docs/pr-closeout.md#release).
-- **Reclaim environments.** Follow [Environment Cleanup](docs/pr-closeout.md#environment-cleanup) for archived
-  Trains and isolated direct subagents.
-- **Escalate acceptance deviations.** After user approval, comment via `comment_on_issue` on this Ticket and any open
-  Ticket it blocks after passing [Outbound Check](docs/outbound.md).
-- **Continue independent work.** Process ready closeouts/dispatches and pending decisions separately; for ready visual
-  PRs, follow [Visual Track Guidance](docs/dispatch-reference.md#visual-track-guidance).
-
-## 5. Reporting
-
-Use `html_preview` then `html_render` by `path` only at human decision points or on explicit request per
-[HTML Card Rendering](docs/dispatch-reference.md#html-card-rendering); use plain text for routine In-Flight Board
-updates and monitoring rounds. Show Track, change, status, review scores and pending decisions; follow
-[Visual Track Guidance](docs/dispatch-reference.md#visual-track-guidance) for visuals and
-[PR Takeover](docs/pr-takeover.md) for takeovers.
-
-## 6. Automatic Handover
-
-Check [Tower Handover](docs/handover.md) before each Train launch, after closeout/merge, or on
-timeout/interruption/context limit. Reconcile [Train monitoring](docs/handover.md#5-bounded-train-monitoring) on wakes.
+   - **`STOP`**：
+     汇报最终状态并结束。

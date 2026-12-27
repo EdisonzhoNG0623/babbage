@@ -29,7 +29,7 @@ target repository's language:
 
 - Attach Tickets as sub-issues only for an agreed existing parent or when the user requests a parent. Confirm the
   parent before publishing.
-- Derive each draft's Track label from its prefix with the mapping in [Tracks](../SKILL.md#1-tracks) and show it
+- Derive each draft's Track label from its prefix with the mapping in [Tracks](../workflow.md#1-tracks) and show it
   in the draft; it reaches GitHub only on publish.
 - The Track label is bound to the prefix: the user changes it only by changing the prefix and never removes it
   alone. Re-derive and show it after each prefix change. If the user rejects the pairing, pause publishing that
