@@ -13,7 +13,7 @@ DECISION_COLS = ("event_id", "decision_id", "generation", "scope", "status", "ex
 MERGED_COLS = ("ticket", "pr_url", "head_sha", "train_thread_id", "merged_at", "generation")
 REPO_REF = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/(?!\.{1,2}[/#])[A-Za-z0-9_.-]+"
 TICKET_RE = re.compile(rf"(?:{REPO_REF})?#[1-9][0-9]*")
-PR_RE = re.compile(rf"https://[A-Za-z0-9.-]+/({REPO_REF})/pull/[1-9][0-9]*")
+PR_RE = re.compile(rf"https://[A-Za-z0-9.-]+(?::(?P<port>[1-9][0-9]{{0,4}}))?/(?P<repo>{REPO_REF})/pulls?/[1-9][0-9]*")
 VALID_STATUS = frozenset({"active", "closed", "expired", "superseded"})
 VALID_BATCH_STATE = frozenset({"Continuous Advance", "PR-only Brake", "Stopped"})
 BOARD_ENUMS = {
@@ -233,9 +233,9 @@ def check_ticket(ticket: object, label: str) -> str:
 
 def merged_row(ticket, pr_url, head_sha, train_thread_id, merged_at, generation, *, label: str) -> dict:
     pr = PR_RE.fullmatch(pr_url)
-    require(pr, f"{label}: invalid pr_url")
+    require(pr and (not pr["port"] or int(pr["port"]) <= 65535), f"{label}: invalid pr_url")
     ref = check_ticket(ticket, label).lower()
-    if ref.startswith(pr[1].lower() + "#"): ref = ref[len(pr[1]):]
+    if ref.startswith(pr["repo"].lower() + "#"): ref = ref[len(pr["repo"]):]
     require(re.fullmatch("[0-9a-f]{40}", head_sha), f"{label}: invalid head_sha")
     check_str(train_thread_id, f"{label}.train_thread_id")
     parse_utc(merged_at, f"{label}.merged_at")
