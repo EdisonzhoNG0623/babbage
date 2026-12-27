@@ -629,18 +629,25 @@ def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> d
     return {**output.model_dump(), "head_sha": actual_head, "changed_files": changed_files}
 
 
-def _latest_launched_thread_id(conn, task_id: str, role: str) -> str | None:
-    row = conn.execute(
-        "SELECT detail FROM runs WHERE task_id = ? AND role = ? AND outcome = 'LAUNCHED' ORDER BY id DESC LIMIT 1",
-        (task_id, role),
-    ).fetchone()
-    if not row or not row["detail"]:
-        return None
-    try:
-        thread_id = json.loads(row["detail"]).get("thread_id")
-    except (TypeError, ValueError, AttributeError):
-        return None
-    return thread_id if isinstance(thread_id, str) and thread_id else None
+def _latest_launched_thread_id(conn, repo: Path, task: dict, role: str) -> str | None:
+    expected_request_id = execution_request_id(repo, task, role)
+    rows = conn.execute(
+        "SELECT detail FROM runs WHERE task_id = ? AND role = ? AND outcome = 'LAUNCHED' ORDER BY id DESC",
+        (task["task_id"], role),
+    ).fetchall()
+    for row in rows:
+        if not row["detail"]:
+            continue
+        try:
+            detail = json.loads(row["detail"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(detail, dict) or detail.get("request_id") != expected_request_id:
+            continue
+        thread_id = detail.get("thread_id")
+        if isinstance(thread_id, str) and thread_id:
+            return thread_id
+    return None
 
 
 def finish_read_only_worker(conn, repo: Path, task: dict, stage: str) -> dict:
@@ -652,7 +659,7 @@ def finish_read_only_worker(conn, repo: Path, task: dict, stage: str) -> dict:
             task = db.update_task_fields(conn, task["task_id"], worktree_path=None, branch_name=None, cleanup_pending=0)
     return task_result(
         task, passed=True, report=report,
-        launched_thread_id=_latest_launched_thread_id(conn, task["task_id"], "worker"),
+        launched_thread_id=_latest_launched_thread_id(conn, repo, task, "worker"),
     )
 
 
@@ -662,7 +669,7 @@ def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
     if read_only and task["state"] == State.COMPLETED:
         return finish_read_only_worker(conn, repo, task, stage)
     require_state(task, State.DISPATCHED)
-    worker_thread_id = _latest_launched_thread_id(conn, task["task_id"], "worker")
+    worker_thread_id = _latest_launched_thread_id(conn, repo, task, "worker")
     handoff = render.inbox_path(repo, ticket.task_id, "worker")
     try:
         output = check_worker(repo, task, ticket, handoff)
@@ -736,9 +743,10 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec, *, slot: int
         return task_result(
             task, ok=False, error=error_message(exc), passed=False,
             decision=None, escalated=False, report_path=None,
-            launched_thread_id=_latest_launched_thread_id(conn, task["task_id"], f"verifier-{effective_slot}"),
+            launched_thread_id=_latest_launched_thread_id(conn, repo, task, f"verifier-{effective_slot}"),
         )
 
+    verifier_thread_id = _latest_launched_thread_id(conn, repo, task, f"verifier-{report_slot}")
     v_model = verifiers[report_slot - 1] if len(verifiers) >= report_slot else task["verifier_model"]
     approved = report.decision == "APPROVE"
     new_retry = task["retry_count"] + (not approved)
@@ -783,7 +791,7 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec, *, slot: int
     result = task_result(
         task, passed=approved, decision=report.decision, escalated=escalated,
         report_path=report_html, slot=report_slot,
-        launched_thread_id=_latest_launched_thread_id(conn, task["task_id"], f"verifier-{report_slot}"),
+        launched_thread_id=verifier_thread_id,
     )
     if review_mode == "dual":
         result["pending_slots"] = pending_slots

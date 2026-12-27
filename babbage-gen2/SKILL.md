@@ -30,9 +30,12 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
      依赖与路径碰撞锁）。
    - **`RUN_PREFLIGHT`**：跑 `preflight <task_id>`，跨家族冲突时立即报告停止。
    - **`LAUNCH_WORKER_THREAD`**：用 `t3_thread_launch` 拉全新独立线程（`workspaceStrategy.type=existing_worktree`，
-     `worktreePath` 用 payload 路径，将 prompt 文件正文传给 `message`），按下方约定等待，成功后立即跑 `gate-worker <task_id>`。
-   - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：双审时对 `payload.verifiers` 中每个槽位各拉全新只读线程，完成后分别跑
-     `gate-verifier <task_id> --slot 1` 与 `--slot 2`；单审跑 `gate-verifier <task_id>`。
+     `worktreePath` 用 payload 路径，`notifyOnCompletion: true`，将 prompt 文件正文传给 `message`），完成后立即跑
+     `gate-worker <task_id>`。**返工或重试时严禁用 `t3_thread_send` 复用旧 worker 线程**（否则收不到完成通知、也会污染 Ralph Loop 上下文并漏记
+     `execution`），必须重新走 `next` → `t3_thread_launch` 新线程 → `execution`。
+   - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：双审时对 `payload.verifiers` 中每个槽位各拉全新只读线程
+     （同样设置 `notifyOnCompletion: true`），完成后分别跑 `gate-verifier <task_id> --slot 1` 与 `--slot 2`；单审跑
+     `gate-verifier <task_id>`。
    - **`AWAIT_HUMAN_APPROVAL`**：停止自动推进。若 `payload.approve_cmd` 为空，只报告拦截原因和卡片路径。
      其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>`，立即按下方「新 PR 自动 Watch」关联 PR，并核查
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**
@@ -61,8 +64,10 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
   "$CTL" --repo <仓> execution <task_id> --role <worker|verifier-1|verifier-2> \
     --request-id <client_request_id> --thread-id <threadId> --instance-id <instanceId>
   ```
-- 循环调用 `t3_thread_wait`（单次最多 45 秒），累计等待不超过 payload 的 `timeout_seconds`。超时先用 `t3_thread_interrupt` 停止线程，再用同一条
-  `execution` 命令加 `--outcome TIMEOUT` 升级人工处理，随后对对应 `thread_id` 调用 `t3_thread_organize`（`action: "settle"`）。
+- 交互主控启动线程时设置 `notifyOnCompletion: true`，随后直接结束当前轮次等待完成通知，不要用轮询或定时器盯盘。
+  仅在定时 tick 巡检或需要兜底超时时，才短时调用 `t3_thread_wait`（单次最多 45 秒，累计不超过 payload 的
+  `timeout_seconds`）。超时先用 `t3_thread_interrupt` 停止线程，再用同一条 `execution` 命令加 `--outcome TIMEOUT`
+  升级人工处理，随后对对应 `thread_id` 调用 `t3_thread_organize`（`action: "settle"`）。
 - 每次 `gate-worker` 或 `gate-verifier` 返回后（无论通过、打回、报错还是升级），立即对返回 JSON 的 `launched_thread_id`
   （缺失时回退到刚登记的 `thread_id`）调用 `t3_thread_organize`（`action: "settle"`）。`settle` 只收起侧边栏状态，不影响 `t3_thread_read` 回读。
 - EXPLORE 和 RUNNER 成功后进入 `COMPLETED`。执行结果由 `gate-worker` 返回，无需审批合并。

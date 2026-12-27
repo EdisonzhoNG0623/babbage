@@ -331,6 +331,25 @@ def test_noncode_completion_records_actual_thread(repo, kind):
     assert json.loads(runs[0]["detail"])["thread_id"] == "actual-thread"
 
 
+def test_unregistered_rework_does_not_return_stale_thread_id(repo):
+    wt = dispatch(repo)
+    w1 = cli(repo, "next", TASK_ID)["payload"]
+    cli(
+        repo, "execution", TASK_ID, "--role", "worker",
+        "--request-id", w1["client_request_id"], "--thread-id", "w-r1", "--instance-id", "inst-w",
+    )
+    # Round 1 fails gate -> retry_count increments to 1, returns w-r1.
+    handoff(repo, "worker", head_sha=git(wt, "rev-parse", "HEAD"), summary="bad", changed_files=["src/a.py"])
+    r1 = cli(repo, "gate-worker", TASK_ID, succeeds=False)
+    assert r1["launched_thread_id"] == "w-r1"
+    # Round 2 skips execution registration -> must return None, not stale w-r1.
+    (wt / "src/a.py").write_text("value = 99\n")
+    git(wt, "commit", "-am", "Round 2 fix")
+    handoff(repo, "worker", head_sha=git(wt, "rev-parse", "HEAD"), summary="fixed", changed_files=["src/a.py"])
+    r2 = cli(repo, "gate-worker", TASK_ID)
+    assert r2["state"] == "IMPLEMENTED" and r2["launched_thread_id"] is None
+
+
 def test_runner_cannot_complete_with_failed_tests(repo):
     worktree = dispatch(repo, task_kind="RUNNER", allowed_paths=[], test_commands=['python3 -c "exit(1)"'])
     handoff(repo, "worker", head_sha=git(worktree, "rev-parse", "HEAD"), summary="Done", changed_files=[])
@@ -550,14 +569,21 @@ def test_dual_review_cross_family_and_two_slot_gate(repo):
 
     # 3 distinct families pass preflight and require both slots to approve.
     submit(repo, task_id="dual-ok", worker_model="mock-a-w", verifier_models=["mock-b-1", "mock-c-2"], review_mode="dual")
+    # Round 1 worker launch registered -> returned by gate-worker.
     wt = Path(cli(repo, "preflight", "dual-ok")["worktree_path"])
+    w1 = cli(repo, "next", "dual-ok")["payload"]
+    cli(
+        repo, "execution", "dual-ok", "--role", "worker",
+        "--request-id", w1["client_request_id"], "--thread-id", "w-r1", "--instance-id", "inst-w",
+    )
     (wt / "src/a.py").write_text("value = 10\n")
     git(wt, "commit", "-am", "Dual review round 1")
     head1 = git(wt, "rev-parse", "HEAD")
     (repo / ".babbage/inbox/dual-ok_worker.json").write_text(json.dumps({
         "schema_version": "1.0", "task_id": "dual-ok", "head_sha": head1, "summary": "r1", "changed_files": ["src/a.py"],
     }))
-    assert cli(repo, "gate-worker", "dual-ok")["state"] == "IMPLEMENTED"
+    gw1 = cli(repo, "gate-worker", "dual-ok")
+    assert gw1["state"] == "IMPLEMENTED" and gw1["launched_thread_id"] == "w-r1"
 
     nxt = cli(repo, "next", "dual-ok")
     assert nxt["action"] == "LAUNCH_VERIFIER_THREADS"
