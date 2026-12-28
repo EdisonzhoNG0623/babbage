@@ -356,6 +356,7 @@ def resolve_route(
     task_kind: str = "CODE",
     review_mode: str = "auto",
     rotation: int = 0,
+    worker_target: str | None = None,
 ) -> dict[str, Any]:
     slots = config["slots"]
     all_instances = [e["instance_id"] for entries in slots.values() for e in entries]
@@ -375,9 +376,16 @@ def resolve_route(
         canonical = TRACK_SLOT_MAP.get(track.lower(), f"Code: {track}")
         worker_candidates = _find_slot(slots, canonical) or _find_slot(slots, "Code: Backend") or []
 
+    if worker_target:
+        worker_candidates = [e for e in worker_candidates if f"{e['instance_id']}/{e['model']}" == worker_target]
     worker, skipped = _pick_healthy(_rotate(worker_candidates, rotation), statuses)
     if worker is None:
         raise ValueError(f"No healthy worker route available for kind={kind}, track={track} (cooling: {skipped})")
+
+    if mode == "lite":
+        if kind != "CODE":
+            raise ValueError("Lite requires CODE")
+        return {"worker": worker, "verifiers": [], "review_mode": mode, "skipped_cooling": skipped}
 
     if kind in {"EXPLORE", "RUNNER"}:
         return {

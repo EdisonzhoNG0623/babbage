@@ -1,11 +1,11 @@
 ---
 name: babbage-gen2
-description: Dispatch Gen2 batches with dual cross-family review and GitHub or Gitea PR gates.
+description: Dispatch Gen2 with dual review and PR gates by default, or local Lite review by Tower.
 ---
 
 # Babbage Gen2 Dispatch
 
-你只负责调度与传话，**严禁自行决定工作流步骤、严禁绕过 `ctl.py` 直接改代码或合并分支/PR**。
+你按控制器指令调度，Lite 由你（Tower）审查，**严禁自行决定工作流步骤、严禁绕过 `ctl.py` 直接改代码或合并分支/PR**。
 用系统 Python 3.11+ 通过封装命令运行。若已设置 `BABBAGE_GEN2_INSTALL_DIR`，
 则用该目录下的 `bin/babbage-gen2-ctl`。
 否则解析当前加载的 `SKILL.md` 绝对路径及其符号链接，取真实文件的上两级目录作为安装根，
@@ -25,6 +25,9 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
      `batch brake`，恢复用 `batch resume`）。建批次或首次启动 `next-batch` 时，调用 `t3_thread_organize`（`action: "pin"`）置顶当前主对话。
    - 用 `"$CTL" --repo <仓> submit --ticket <path> --auto-route --delivery pr` 入库（无远端实验仓可加 `--delivery local`）。
 
+   - 仅用户明确指定的 CODE 工单可用 `submit --ticket <path> --review-mode lite --auto-route`，只交付本地，不填 verifier。
+     单票点名模型可加 `--worker-target INSTANCE/MODEL`，按当前轨道精确匹配，失败即停。
+
 2. **按状态机循环推进**
    - 单票跑 `"$CTL" --repo <仓> next <task_id>`；批次跑 `"$CTL" --repo <仓> next-batch <batch_id>`（自动处理 `blocked_by`
      依赖与路径碰撞锁）。
@@ -36,6 +39,9 @@ description: Dispatch Gen2 batches with dual cross-family review and GitHub or G
    - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：双审时对 `payload.verifiers` 中每个槽位各拉全新只读线程
      （同样设置 `notifyOnCompletion: true`），完成后分别跑 `gate-verifier <task_id> --slot 1` 与 `--slot 2`；单审跑
      `gate-verifier <task_id>`。
+   - **`REVIEW_BY_TOWER`**：Tower 自查完整 diff（截断时用 `git diff <base_sha> <head_sha>`）、交接证据，在任务工作树复跑测试。
+     用 `gate-tower <task_id> --sha <完整 head_sha> --decision accept|reject --summary "<检查结果或返工要求>"` 明确决定。
+     证据不足就退回，按 next 新派 Worker。禁止启动或代填 verifier。验收后仍须用户授权本地 approve，禁止发布 PR。
    - **`AWAIT_HUMAN_APPROVAL`**：停止自动推进。若 `payload.approve_cmd` 为空，只报告拦截原因和卡片路径。
      其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>`，立即按下方「新 PR 自动 Watch」关联 PR，并核查
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**

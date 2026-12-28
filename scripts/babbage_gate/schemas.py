@@ -31,7 +31,7 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
 
 TASK_KINDS = frozenset({"CODE", "EXPLORE", "SWEEPER", "RUNNER"})
 DELIVERY_MODES = frozenset({"local", "pr"})
-REVIEW_MODES = frozenset({"auto", "single", "dual"})
+REVIEW_MODES = frozenset({"auto", "single", "dual", "lite"})
 
 TASK_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,40}$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
@@ -166,6 +166,9 @@ class TicketSpec:
             raise ValueError(f"Invalid delivery_mode: {self.delivery_mode!r}")
         if self.review_mode not in REVIEW_MODES:
             raise ValueError(f"Invalid review_mode: {self.review_mode!r}")
+        if self.review_mode == "lite":
+            if self.task_kind != "CODE" or self.delivery_mode != "local" or self.effective_verifiers():
+                raise ValueError("Lite requires local CODE delivery without verifier models")
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or not (0 <= self.max_retries <= 5):
             raise ValueError("Field max_retries must be an integer between 0 and 5")
         if self.task_kind in {"CODE", "SWEEPER"} and len(self.allowed_paths) < 1:
@@ -190,7 +193,7 @@ class TicketSpec:
     def effective_review_mode(self) -> str:
         if self.task_kind in {"EXPLORE", "RUNNER"}:
             return "single"
-        if self.review_mode in {"single", "dual"}:
+        if self.review_mode in {"single", "dual", "lite"}:
             return self.review_mode
         return "dual" if len(self.verifier_models) >= 2 else "single"
 

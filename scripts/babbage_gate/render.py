@@ -225,7 +225,7 @@ pre {{ overflow: auto; padding: 1rem; background: #f0f3f5; }}
 <main>
 <h1>{_escape(ticket.title)}</h1>
 <section><h2>任务概览</h2><dl>{fields}</dl></section>
-<section><h2>Verifier 审查结论</h2>{review}</section>
+<section><h2>{"Tower" if ticket.review_mode == "lite" else "Verifier"} 审查结论</h2>{review}</section>
 {visual_section}
 <section><h2>代码变更</h2>{files}
 <details><summary>Git diff</summary><pre>{_escape(diff_text)}</pre></details>

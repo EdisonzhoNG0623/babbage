@@ -1313,3 +1313,113 @@ def test_cleanup_pending_blocks_dependents_and_collisions(repo, monkeypatch):
         ("dep-code", "RUN_PREFLIGHT"),
         ("indep-code", "RUN_PREFLIGHT"),
     ]
+
+
+def lite_launch(repo, thread, *, succeeds=True):
+    launch = cli(repo, "next", TASK_ID)
+    assert launch["action"] == "LAUNCH_WORKER_THREAD"
+    payload = launch["payload"]
+    cli(repo, "execution", TASK_ID, "--role", "worker", "--request-id", payload["client_request_id"],
+        "--thread-id", thread, "--instance-id", "codex", succeeds=succeeds)
+    return payload
+
+
+def tower(repo, sha, decision, *, succeeds=True):
+    return cli(repo, "gate-tower", TASK_ID, "--sha", sha, "--decision", decision,
+               "--summary", "Check value and tests", succeeds=succeeds)
+
+
+def test_lite_target_rework_accept_and_local_approval(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / "babbage/routing.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"default_delivery_mode": "pr", "slots": {"Code: Backend": [
+        {"instance_id": "other", "model": "mock-a-worker"},
+        {"instance_id": "codex", "model": "mock-a-pinned", "effort": "high"},
+    ]}}))
+    original = config.read_bytes()
+    path = repo / ".babbage/inbox/lite.json"
+    path.write_text(json.dumps(dict(task_id=TASK_ID, title="Lite", description="Change value",
+                                    allowed_paths=["src/*.py"], test_commands=["python3 src/a.py"])))
+    args = ("submit", "--ticket", str(path), "--review-mode", "lite")
+    cli(repo, *args, "--delivery", "pr", succeeds=False)
+    cli(repo, *args, "--worker-target", "wrong/mock-a-pinned", succeeds=False)
+    result = cli(repo, *args, "--worker-target", "codex/mock-a-pinned")
+    assert result["review_mode"] == "lite" and result["delivery_mode"] == "local"
+    assert result["verifier_models"] == [] and original == config.read_bytes()
+    wt = Path(cli(repo, "preflight", TASK_ID)["worktree_path"])
+    cli(repo, "gate-worker", TASK_ID, succeeds=False)
+    first = lite_launch(repo, "worker-one")
+    assert first["model_selection"] == {"instanceId": "codex", "model": "mock-a-pinned",
+                                        "options": {"reasoningEffort": "high"}}
+    sha = worker_commit(repo, wt)
+    cli(repo, "gate-worker", TASK_ID)
+    action = cli(repo, "next", TASK_ID)
+    assert action["action"] == "REVIEW_BY_TOWER" and "+value = 2" in action["payload"]["diff"]
+    assert action["payload"]["test_commands"] == ["python3 src/a.py"]
+    cli(repo, "gate-verifier", TASK_ID, succeeds=False)
+    cli(repo, "approve", TASK_ID, "--sha", sha, succeeds=False)
+    tower(repo, sha[:7], "accept", succeeds=False)
+    assert tower(repo, sha, "reject")["state"] == "DISPATCHED"
+    lite_launch(repo, "worker-one", succeeds=False)
+    second = lite_launch(repo, "worker-two")
+    assert second["client_request_id"] != first["client_request_id"]
+    assert "Check value and tests" in Path(second["prompt_path"]).read_text()
+    (wt / "src/a.py").write_text("value = 3\n")
+    git(wt, "commit", "-am", "Fix value")
+    final = git(wt, "rev-parse", "HEAD")
+    handoff(repo, "worker", head_sha=final, summary="Fix value", changed_files=["src/a.py"])
+    cli(repo, "gate-worker", TASK_ID)
+    assert cli(repo, "next", TASK_ID)["action"] == "REVIEW_BY_TOWER"
+    tower(repo, sha, "accept", succeeds=False)
+    (wt / "dirty").touch()
+    tower(repo, final, "accept", succeeds=False)
+    (wt / "dirty").unlink()
+    assert tower(repo, final, "accept")["state"] == "AWAITING_HUMAN"
+    assert cli(repo, "next", TASK_ID)["payload"]["approve_cmd"]
+    git(repo, "remote", "add", "origin", "https://github.com/example/lite.git")
+    assert "not ready for PR" in cli(repo, "forge", "create-pr", TASK_ID, succeeds=False)["error"]
+    with sqlite3.connect(repo / ".babbage/state.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM artifacts WHERE stage='REVIEW_BY_TOWER'").fetchone()[0] == 2
+    assert cli(repo, "approve", TASK_ID, "--sha", final)["state"] == "MERGED"
+    assert not wt.exists() and (repo / "src/a.py").read_text() == "value = 3\n"
+
+
+def test_lite_reject_limit_and_worker_guards(repo):
+    wt = dispatch(repo, review_mode="lite", verifier_model="", max_retries=1)
+    lite_launch(repo, "first")
+    worker_commit(repo, wt, outside_scope=True)
+    assert "Scope Guard" in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]
+    lite_launch(repo, "second")
+    git(wt, "restore", "--source=HEAD~1", "README.md")
+    git(wt, "commit", "-am", "Restore scope")
+    sha = git(wt, "rev-parse", "HEAD")
+    handoff(repo, "worker", head_sha=sha, summary="Fixed scope", changed_files=["src/a.py"])
+    cli(repo, "gate-worker", TASK_ID)
+    cli(repo, "next", TASK_ID)
+    assert tower(repo, sha, "reject")["escalated"]
+    assert cli(repo, "next", TASK_ID)["payload"]["approve_cmd"] is None
+    cli(repo, "approve", TASK_ID, "--sha", sha, succeeds=False)
+
+
+def test_dual_cannot_use_tower(repo):
+    wt = dispatch(repo, review_mode="dual", verifier_models=["mock-b-v", "mock-c-v"])
+    sha = worker_commit(repo, wt)
+    cli(repo, "gate-worker", TASK_ID)
+    assert len(cli(repo, "next", TASK_ID)["payload"]["verifiers"]) == 2
+    tower(repo, sha, "accept", succeeds=False)
+    cli(repo, "approve", TASK_ID, "--sha", sha, succeeds=False)
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"visual_evidence": True}, "Visual task requires"),
+    ({"test_commands": ["python3 -c 'exit(1)'"]}, "Test command"),
+])
+def test_lite_worker_evidence_required(repo, options, reason):
+    wt = dispatch(repo, review_mode="lite", verifier_model="", **options)
+    lite_launch(repo, "first")
+    worker_commit(repo, wt)
+    assert reason in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]

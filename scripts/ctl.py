@@ -50,7 +50,8 @@ def parse_args(argv):
     submit_p.add_argument("--ticket", type=Path, required=True)
     submit_p.add_argument("--batch")
     submit_p.add_argument("--delivery", choices=["local", "pr"])
-    submit_p.add_argument("--review-mode", type=str.lower, choices=["auto", "single", "dual"])
+    submit_p.add_argument("--review-mode", type=str.lower, choices=["auto", "single", "dual", "lite"])
+    submit_p.add_argument("--worker-target", metavar="INSTANCE/MODEL", help="Pin a configured Lite worker for this ticket")
     submit_p.add_argument("--auto-route", action="store_true")
 
     status_p = commands.add_parser("status")
@@ -66,6 +67,12 @@ def parse_args(argv):
             command.add_argument("--sha", required=True)
             command.add_argument("--pr-number", type=int)
             command.add_argument("--merge-method", choices=["merge", "squash", "rebase"], default="merge")
+
+    tower = commands.add_parser("gate-tower")
+    tower.add_argument("task_id")
+    tower.add_argument("--sha", required=True)
+    tower.add_argument("--decision", choices=["accept", "reject"], required=True)
+    tower.add_argument("--summary", required=True, help="Diff findings and test results, or actionable rejection")
 
     execution = commands.add_parser("execution")
     execution.add_argument("task_id")
@@ -267,7 +274,7 @@ def _task_verifiers(task: dict, ticket: TicketSpec) -> list[str]:
 
 def _task_review_mode(task: dict, ticket: TicketSpec) -> str:
     mode = task.get("review_mode")
-    if mode in {"single", "dual"}:
+    if mode in {"single", "dual", "lite"}:
         return mode
     return ticket.effective_review_mode()
 
@@ -317,7 +324,7 @@ def preflight(conn, repo: Path, task: dict) -> dict:
                 raise ValueError("Missing worker_model (provide in ticket or use --auto-route)")
             verifiers = _task_verifiers(task, ticket)
             review_mode = _task_review_mode(task, ticket)
-            needed = 2 if review_mode == "dual" else 1
+            needed = {"lite": 0, "single": 1, "dual": 2}[review_mode]
             if len(verifiers) < needed:
                 raise ValueError(f"review_mode={review_mode} requires {needed} verifier model(s), found {len(verifiers)}")
             families = [get_model_family(task["worker_model"], overrides)]
@@ -438,6 +445,11 @@ def record_execution(conn, repo: Path, task: dict, args) -> dict:
             (task["task_id"], args.role),
         )
         launches = [json.loads(row["detail"]) for row in existing if row["detail"]]
+        if task["review_mode"] == "lite":
+            if not args.thread_id.strip() or any(
+                item["thread_id"] == args.thread_id and item["request_id"] != args.request_id for item in launches
+            ):
+                raise ValueError("Lite requires a fresh worker thread for each attempt")
         matching = [item for item in launches if item["request_id"] == args.request_id]
         if matching and matching[0]["thread_id"] != args.thread_id:
             raise ValueError("A different thread is already registered for this attempt")
@@ -491,7 +503,15 @@ def next_action(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         diff = git_ops.get_diff_text(repo, task["base_sha"], task["head_sha"])
         review_mode = _task_review_mode(task, ticket)
         verifiers = _task_verifiers(task, ticket)
-        if review_mode == "dual":
+        if review_mode == "lite":
+            action = "REVIEW_BY_TOWER"
+            payload = {
+                "worktree_path": str(require_worktree(repo, task)), "base_sha": task["base_sha"],
+                "head_sha": task["head_sha"], "diff": diff, "worker_output": worker,
+                "test_commands": ticket.test_commands, "description": ticket.description,
+                "allowed_paths": ticket.allowed_paths, "exclusions": ticket.exclusions,
+            }
+        elif review_mode == "dual":
             action = "LAUNCH_VERIFIER_THREADS"
             approved_slots = {
                 slot for slot, rev in db.get_reviews_for_sha(conn, ticket.task_id, task["head_sha"]).items()
@@ -607,6 +627,8 @@ def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> d
 
     if actual_head == base_sha or not actual_head.startswith(output.head_sha.lower()):
         raise ValueError("Worker must commit changes and report the current HEAD")
+    if ticket.review_mode == "lite" and actual_head == task["head_sha"]:
+        raise ValueError("Lite rework must produce a new commit")
     if not git_ops.is_ancestor(path, base_sha, actual_head):
         raise ValueError("Worker HEAD does not descend from base_sha")
     changed_files = git_ops.get_changed_files(path, base_sha, actual_head)
@@ -670,6 +692,8 @@ def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
         return finish_read_only_worker(conn, repo, task, stage)
     require_state(task, State.DISPATCHED)
     worker_thread_id = _latest_launched_thread_id(conn, repo, task, "worker")
+    if ticket.review_mode == "lite" and not worker_thread_id:
+        raise ValueError("Register the Lite worker execution before gate-worker")
     handoff = render.inbox_path(repo, ticket.task_id, "worker")
     try:
         output = check_worker(repo, task, ticket, handoff)
@@ -714,10 +738,43 @@ def gate_worker(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
     return task_result(task, passed=True, escalated=False, feedback=None, launched_thread_id=worker_thread_id)
 
 
+def gate_tower(conn, repo: Path, task: dict, ticket: TicketSpec, args) -> dict:
+    require_state(task, State.VERIFYING)
+    if task["review_mode"] != "lite" or ticket.review_mode != "lite" or task["delivery_mode"] != "local":
+        raise ValueError("Tower review requires a local Lite ticket")
+    check_batch_policy(conn, task)
+    if args.sha != task["head_sha"] or not args.summary.strip():
+        raise ValueError("Tower review requires the exact validated head_sha and a summary")
+    path = require_worktree(repo, task)
+    require_clean(path)
+    if (git_ops.current_branch(path) != task["branch_name"] or git_ops.get_head_sha(path) != args.sha
+            or git_ops.branch_head(repo, task["branch_name"]) != args.sha):
+        raise ValueError("Worktree HEAD or branch moved after gate-worker")
+    accepted = args.decision == "accept"
+    if accepted:
+        verify_tests_and_head(ticket, path, repo, task, args.sha)
+    retries = task["retry_count"] + (not accepted)
+    escalated = retries > task["max_retries"]
+    review = {"head_sha": args.sha, "decision": args.decision, "summary": args.summary}
+    with task_update(conn, task):
+        db.save_artifact(conn, ticket.task_id, "REVIEW_BY_TOWER", review)
+        db.record_run(conn, ticket.task_id, "tower", "-", args.decision, detail=json.dumps(review))
+        task = db.transition_state(
+            conn, ticket.task_id, State.AWAITING_HUMAN if accepted or escalated else State.DISPATCHED,
+            retry_count=retries, last_feedback=args.summary,
+            escalation_reason="MAX_RETRIES_EXCEEDED" if escalated else None,
+        )
+    if task["state"] == State.AWAITING_HUMAN:
+        review_card(conn, repo, task, ticket)
+    return task_result(task, decision=args.decision, escalated=escalated, head_sha=args.sha)
+
+
 def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec, *, slot: int | None = None) -> dict:
     require_state(task, State.VERIFYING)
     review_mode = _task_review_mode(task, ticket)
     verifiers = _task_verifiers(task, ticket)
+    if review_mode == "lite":
+        raise ValueError("Use gate-tower for Lite")
     effective_slot = slot if slot is not None else 1
     if review_mode == "dual":
         handoff = render.inbox_path(repo, ticket.task_id, "verifier", slot=effective_slot)
@@ -803,6 +860,12 @@ def gate_verifier(conn, repo: Path, task: dict, ticket: TicketSpec, *, slot: int
 def require_approvals(conn, task: dict, ticket: TicketSpec) -> None:
     if task["escalation_reason"]:
         raise ValueError("Escalated tasks require resolution before approval")
+    if task["review_mode"] == "lite" or ticket.review_mode == "lite":
+        review = db.get_latest_artifact(conn, ticket.task_id, "REVIEW_BY_TOWER")
+        if (task["review_mode"] != "lite" or ticket.review_mode != "lite" or task["delivery_mode"] != "local"
+                or not review or review["decision"] != "accept" or review["head_sha"] != task["head_sha"]):
+            raise ValueError("Missing local Tower acceptance for current SHA")
+        return
     needed = 2 if _task_review_mode(task, ticket) == "dual" else 1
     expected = _task_verifiers(task, ticket)[:needed]
     reviews = db.get_reviews_for_sha(conn, task["task_id"], task["head_sha"])
@@ -1224,6 +1287,10 @@ def run(args) -> dict:
                 raw_obj["delivery_mode"] = args.delivery
             if args.review_mode:
                 raw_obj["review_mode"] = args.review_mode
+            if str(raw_obj.get("review_mode")).lower() == "lite":
+                raw_obj.setdefault("delivery_mode", "local")
+            elif args.worker_target is not None:
+                raise ValueError("--worker-target requires Lite")
             default_delivery = "delivery_mode" not in raw_obj
             raw_obj.setdefault("delivery_mode", "pr")
             if str(raw_obj.get("task_kind", "CODE")).upper() == "CODE":
@@ -1231,12 +1298,18 @@ def run(args) -> dict:
             ticket = TicketSpec.model_validate(raw_obj, reject_unknown=True)
             with db.write_transaction(conn):
                 resolved = None
-                if args.auto_route or not ticket.worker_model or (ticket.task_kind in {"CODE", "SWEEPER"} and not ticket.effective_verifiers()):
+                needs_reviewers = ticket.task_kind in {"CODE", "SWEEPER"} and ticket.review_mode != "lite"
+                if args.worker_target == "":
+                    raise ValueError("Empty worker target")
+                if args.auto_route or args.worker_target or not ticket.worker_model or (needs_reviewers and not ticket.effective_verifiers()):
                     cfg = routing.load_routing_config()
                     if cfg is None:
                         raise ValueError("Missing worker/verifier models and no routing.json/routing.md found")
                     rotation = conn.execute("SELECT COUNT(*) FROM tasks WHERE route_json IS NOT NULL").fetchone()[0]
-                    resolved = routing.resolve_route(cfg, track=ticket.track, task_kind=ticket.task_kind, review_mode=ticket.review_mode, rotation=rotation)
+                    resolved = routing.resolve_route(
+                        cfg, track=ticket.track, task_kind=ticket.task_kind, review_mode=ticket.review_mode,
+                        rotation=rotation, worker_target=args.worker_target,
+                    )
                     ticket.worker_model = resolved["worker"]["model"]
                     ticket.verifier_models = [v["model"] for v in resolved["verifiers"]]
                     ticket.verifier_model = ticket.verifier_models[0] if ticket.verifier_models else ""
@@ -1246,7 +1319,7 @@ def run(args) -> dict:
                         if ticket.delivery_mode == "pr":
                             ticket.pr_budget_check = True
                             ticket.outbound_check = True
-                if ticket.task_kind in {"CODE", "SWEEPER"}:
+                if needs_reviewers:
                     verifiers = ticket.effective_verifiers()
                     review_mode = ticket.effective_review_mode()
                     needed = 2 if review_mode == "dual" else 1
@@ -1284,6 +1357,8 @@ def run(args) -> dict:
             if args.command == "abort":
                 return abort(conn, repo, task)
             ticket = TicketSpec.model_validate_json(task["ticket_json"])
+            if args.command == "gate-tower":
+                return gate_tower(conn, repo, task, ticket, args)
             if args.command == "gate-verifier":
                 return gate_verifier(conn, repo, task, ticket, slot=args.slot)
             action = {"next": next_action, "gate-worker": gate_worker}[args.command]
