@@ -22,15 +22,16 @@ def report_path(repo_root: Path, task_id: str) -> Path:
 
 def _ctl_command(repo: Path, *args: str) -> str:
     ctl_script = Path(__file__).resolve().parents[1] / "ctl.py"
-    roots = [ctl_script.parents[1], Path.home() / ".agents/babbage-gen2"]
+    argv = [sys.executable, "-B", "-X", "utf8", str(ctl_script), "--repo", str(repo), *args]
+    if os.name == "nt":
+        return "& " + " ".join("'" + a.replace("'", "''") + "'" for a in argv)
     override = os.environ.get("BABBAGE_GEN2_INSTALL_DIR")
-    if override:
-        roots.insert(0, Path(override).resolve())
-    for root in roots:
-        launcher = root / "bin" / "babbage-gen2-ctl"
+    roots = [Path(override).resolve()] if override else []
+    for root in [*roots, ctl_script.parents[1]]:
+        launcher = root / "bin/babbage-gen2-ctl"
         if launcher.is_file():
             return shlex.join([str(launcher), "--repo", str(repo), *args])
-    return shlex.join([sys.executable, str(ctl_script), "--repo", str(repo), *args])
+    return shlex.join(argv)
 
 
 def approve_command(repo: Path, task: dict) -> str | None:

@@ -6,10 +6,13 @@ description: Dispatch Gen2 with dual review and PR gates by default, or local Li
 # Babbage Gen2 Dispatch
 
 你按控制器指令调度，Lite 由你（Tower）审查，**严禁自行决定工作流步骤、严禁绕过 `ctl.py` 直接改代码或合并分支/PR**。
-用系统 Python 3.11+ 通过封装命令运行。若已设置 `BABBAGE_GEN2_INSTALL_DIR`，
-则用该目录下的 `bin/babbage-gen2-ctl`。
-否则解析当前加载的 `SKILL.md` 绝对路径及其符号链接，取真实文件的上两级目录作为安装根，
-再将其中的 `bin/babbage-gen2-ctl` 设为 `CTL`。
+需要 Git worktree 和 Python 3.11+（含 sqlite3）。从本技能目录运行 launch.py。它优先使用
+`BABBAGE_GEN2_INSTALL_DIR` 指定的绝对安装根，否则跟随链接查找同仓安装、`_runtime/babbage-gen2`
+和用户目录下的 `.local/edz-share/repo/_runtime/babbage-gen2`。显式指定的位置无效时停止。
+下文 "$CTL" 表示完整调用前缀，路径作为单个参数，保留 `-B`。
+
+- Linux / macOS：`python3 -B -X utf8 "$skill_dir/launch.py"`，也可用安装根的 `bin/babbage-gen2-ctl`。
+- Windows PowerShell：`& py -3 -B -X utf8 "$skill_dir\launch.py"`，无需 Bash。
 
 所有命令均在子命令前加 `--repo <目标仓绝对路径>`。默认交付模式为 PR（支持 GitHub 与 Gitea），默认审查为跨基座族双审。
 
@@ -27,6 +30,7 @@ description: Dispatch Gen2 with dual review and PR gates by default, or local Li
 
    - 仅用户明确指定的 CODE 工单可用 `submit --ticket <path> --review-mode lite --auto-route`，只交付本地，不填 verifier。
      单票点名模型可加 `--worker-target INSTANCE/MODEL`，按当前轨道精确匹配，失败即停。
+     Lite 工单必须带 `test_commands`。Lite 不检查 Tower 与 Worker 是否同基座族，两者同族时即为同族审查。
 
 2. **按状态机循环推进**
    - 单票跑 `"$CTL" --repo <仓> next <task_id>`；批次跑 `"$CTL" --repo <仓> next-batch <batch_id>`（自动处理 `blocked_by`
@@ -39,9 +43,12 @@ description: Dispatch Gen2 with dual review and PR gates by default, or local Li
    - **`LAUNCH_VERIFIER_THREAD` / `LAUNCH_VERIFIER_THREADS`**：双审时对 `payload.verifiers` 中每个槽位各拉全新只读线程
      （同样设置 `notifyOnCompletion: true`），完成后分别跑 `gate-verifier <task_id> --slot 1` 与 `--slot 2`；单审跑
      `gate-verifier <task_id>`。
-   - **`REVIEW_BY_TOWER`**：Tower 自查完整 diff（截断时用 `git diff <base_sha> <head_sha>`）、交接证据，在任务工作树复跑测试。
+   - **`REVIEW_BY_TOWER`**：Tower 自查完整 diff（截断时用 `git diff <base_sha> <head_sha>`）、交接证据。
+     `accept` 会自动复跑工单测试，无需手动复跑；视觉票看 `payload.compare_path`。
      用 `gate-tower <task_id> --sha <完整 head_sha> --decision accept|reject --summary "<检查结果或返工要求>"` 明确决定。
      证据不足就退回，按 next 新派 Worker。禁止启动或代填 verifier。验收后仍须用户授权本地 approve，禁止发布 PR。
+   - PR 发布要求工单基线已在远端目标分支上。本地合入过 Lite 等提交后，先让这些提交经正式审查进入远端，
+     或从远端分支基线重建工单；`forge create-pr` 会拒绝，禁止手动 push 绕过。
    - **`AWAIT_HUMAN_APPROVAL`**：停止自动推进。若 `payload.approve_cmd` 为空，只报告拦截原因和卡片路径。
      其余 PR 工单在获得发布授权后跑 `forge create-pr <task_id>`，立即按下方「新 PR 自动 Watch」关联 PR，并核查
      CI（`forge commit-status <sha>`）；向用户汇报 HTML 卡片路径、`head_sha`、PR 链接与放行命令。**未经用户明确指令，严禁执行 `approve`。**

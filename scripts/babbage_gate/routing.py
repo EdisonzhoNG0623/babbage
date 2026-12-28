@@ -378,9 +378,11 @@ def resolve_route(
 
     if worker_target:
         worker_candidates = [e for e in worker_candidates if f"{e['instance_id']}/{e['model']}" == worker_target]
+        if not worker_candidates:
+            raise ValueError(f"Worker target {worker_target} is not configured for track={track}")
     worker, skipped = _pick_healthy(_rotate(worker_candidates, rotation), statuses)
     if worker is None:
-        raise ValueError(f"No healthy worker route available for kind={kind}, track={track} (cooling: {skipped})")
+        raise ValueError(f"No healthy worker route available for kind={kind}, track={track}, target={worker_target or 'any'} (cooling: {skipped})")
 
     if mode == "lite":
         if kind != "CODE":

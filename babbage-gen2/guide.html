@@ -151,7 +151,7 @@ fi
 "$CTL" --repo "$PWD" abort auth-expiry</pre></div>
 <p>用 <code>forge create-pr</code> 登记并发布验证过的提交。PR 目标、分支和 SHA 会再次核对。显式选本地交付时，合并前还会核对目标仓工作区。</p></details>
 <details><summary>单票 Lite（仅本地 CODE）</summary>
-<p>默认仍走双审。对明确指定的工单，省略 verifier 和交付字段，运行 <code>submit --ticket &lt;文件&gt; --review-mode lite --auto-route</code>。可加 <code>--worker-target INSTANCE/MODEL</code> 锁定当前轨道已配置的实例和模型，找不到或冷却时停止。</p>
+<p>Lite 工单必须带 test_commands。之后的 PR 工单若基线含未推送的本地提交，发布会被拒绝。默认仍走双审。对明确指定的工单，省略 verifier 和交付字段，运行 <code>submit --ticket &lt;文件&gt; --review-mode lite --auto-route</code>。可加 <code>--worker-target INSTANCE/MODEL</code> 锁定当前轨道已配置的实例和模型，找不到或冷却时停止。</p>
 <p>单个 Worker 登记 execution 并交付，gate-worker 通过后运行 next。看到 REVIEW_BY_TOWER 时，Tower 核对完整 diff、证据并复跑测试，执行 <code>gate-tower &lt;编号&gt; --sha &lt;完整提交号&gt; --decision reject --summary "具体返工要求"</code> 退回。按 next 用新线程返工并重新登记。通过时改用 <code>accept</code> 并写明检查结果，再等用户授权 approve。本票不能发布 PR，正式交付另走双审。</p></details>
 <details><summary>工单 JSON 示例与模型家族</summary>
 <p>平时由技能整理工单。手动提交时，把下面的示例保存为 <code>.babbage/inbox/ticket.json</code>。同一个工单号只能提交一次。依赖填在 <code>blocked_by</code>，值为前置工单 ID 列表。提交时遇到未知字段会报错。</p>

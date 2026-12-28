@@ -511,6 +511,9 @@ def next_action(conn, repo: Path, task: dict, ticket: TicketSpec) -> dict:
                 "test_commands": ticket.test_commands, "description": ticket.description,
                 "allowed_paths": ticket.allowed_paths, "exclusions": ticket.exclusions,
             }
+            compare_png = repo / ".babbage" / "reports" / f"{ticket.task_id}_compare.png"
+            if compare_png.is_file():
+                payload["compare_path"] = str(compare_png)
         elif review_mode == "dual":
             action = "LAUNCH_VERIFIER_THREADS"
             approved_slots = {
@@ -627,8 +630,11 @@ def check_worker(repo: Path, task: dict, ticket: TicketSpec, handoff: Path) -> d
 
     if actual_head == base_sha or not actual_head.startswith(output.head_sha.lower()):
         raise ValueError("Worker must commit changes and report the current HEAD")
-    if ticket.review_mode == "lite" and actual_head == task["head_sha"]:
-        raise ValueError("Lite rework must produce a new commit")
+    if ticket.review_mode == "lite" and task["head_sha"] and (
+        git_ops.git(path, "rev-parse", f"{actual_head}^{{tree}}")
+        == git_ops.git(path, "rev-parse", f"{task['head_sha']}^{{tree}}")
+    ):
+        raise ValueError("Lite rework must produce a new commit that changes files")
     if not git_ops.is_ancestor(path, base_sha, actual_head):
         raise ValueError("Worker HEAD does not descend from base_sha")
     changed_files = git_ops.get_changed_files(path, base_sha, actual_head)
@@ -746,19 +752,24 @@ def gate_tower(conn, repo: Path, task: dict, ticket: TicketSpec, args) -> dict:
     if args.sha != task["head_sha"] or not args.summary.strip():
         raise ValueError("Tower review requires the exact validated head_sha and a summary")
     path = require_worktree(repo, task)
-    require_clean(path)
-    if (git_ops.current_branch(path) != task["branch_name"] or git_ops.get_head_sha(path) != args.sha
-            or git_ops.branch_head(repo, task["branch_name"]) != args.sha):
-        raise ValueError("Worktree HEAD or branch moved after gate-worker")
     accepted = args.decision == "accept"
+    # A rejection must stay possible when review or test runs left the worktree dirty.
     if accepted:
+        if not any(command.strip() for command in ticket.test_commands):
+            raise ValueError("Lite acceptance requires test_commands")
+        require_clean(path)
+        if (git_ops.current_branch(path) != task["branch_name"] or git_ops.get_head_sha(path) != args.sha
+                or git_ops.branch_head(repo, task["branch_name"]) != args.sha):
+            raise ValueError("Worktree HEAD or branch moved after gate-worker")
         verify_tests_and_head(ticket, path, repo, task, args.sha)
     retries = task["retry_count"] + (not accepted)
     escalated = retries > task["max_retries"]
     review = {"head_sha": args.sha, "decision": args.decision, "summary": args.summary}
     with task_update(conn, task):
         db.save_artifact(conn, ticket.task_id, "REVIEW_BY_TOWER", review)
-        db.record_run(conn, ticket.task_id, "tower", "-", args.decision, detail=json.dumps(review))
+        db.record_run(
+            conn, ticket.task_id, "tower", "tower", "APPROVE" if accepted else "REJECT", detail=json.dumps(review),
+        )
         task = db.transition_state(
             conn, ticket.task_id, State.AWAITING_HUMAN if accepted or escalated else State.DISPATCHED,
             retry_count=retries, last_feedback=args.summary,
@@ -1134,6 +1145,7 @@ def run_forge(args, repo: Path, db_path: Path | None) -> dict:
                     raise ValueError(budget_detail)
                 if git_ops.branch_head(repo, branch) != sha:
                     raise ValueError("Task branch moved since validation")
+                git_ops.require_published_base(repo, task["base_sha"], base)
                 if not args.no_push:
                     forge.verify_push_destination(cfg, repo)
                     with batch_delivery(conn, repo, task):
@@ -1296,6 +1308,8 @@ def run(args) -> dict:
             if str(raw_obj.get("task_kind", "CODE")).upper() == "CODE":
                 raw_obj.setdefault("review_mode", "dual")
             ticket = TicketSpec.model_validate(raw_obj, reject_unknown=True)
+            if ticket.review_mode == "lite" and not any(command.strip() for command in ticket.test_commands):
+                raise ValueError("Lite requires at least one test command")
             with db.write_transaction(conn):
                 resolved = None
                 needs_reviewers = ticket.task_kind in {"CODE", "SWEEPER"} and ticket.review_mode != "lite"

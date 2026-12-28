@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
+import stat
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -12,7 +15,7 @@ from .db import private_dir
 def git(repo_path: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=repo_path, check=True, capture_output=True,
-        text=True, errors="surrogateescape",
+        text=True, encoding="utf-8" if os.name == "nt" else None, errors="surrogateescape",
     ).stdout
 
 
@@ -64,42 +67,115 @@ def create_worktree(repo_root: Path, task_id: str, base_sha: str) -> tuple[Path,
     return worktree_path, branch_name
 
 
+def _worktree_entry(field: str, path: Path, *, windows: bool = os.name == "nt") -> bool:
+    if not field.startswith("worktree "):
+        return False
+    actual, expected = field[len("worktree "):], str(path)
+    # Git for Windows emits UTF-8 paths with forward slashes. Never collapse
+    # dot segments, resolve aliases, or fold case in case-sensitive directories.
+    if windows:
+        actual, expected = actual.replace("\\", "/"), expected.replace("\\", "/")
+    return actual == expected
+
+
+def _worktree_fields(repo_root: Path) -> str:
+    raw = subprocess.run(
+        ["git", "worktree", "list", "--porcelain", "-z"],
+        cwd=repo_root, check=True, capture_output=True,
+    ).stdout
+    return raw.decode("utf-8", "surrogateescape") if os.name == "nt" else os.fsdecode(raw)
+
+
 def remove_worktree(repo_root: Path, worktree_path: str | None, branch_name: str | None) -> None:
     if worktree_path:
         try:
-            git(repo_root, "worktree", "remove", "--force", worktree_path)
+            git(repo_root, "worktree", "remove", worktree_path)
         except subprocess.CalledProcessError:
-            entries = git(repo_root, "worktree", "list", "--porcelain", "-z").split("\0")
-            if f"worktree {worktree_path}" in entries or Path(worktree_path).exists():
+            entries = _worktree_fields(repo_root).split("\0")
+            if any(_worktree_entry(field, Path(worktree_path)) for field in entries) or Path(worktree_path).exists():
                 raise
     if branch_name and branch_head(repo_root, branch_name) is not None:
         git(repo_root, "branch", "-D", branch_name)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _directory_identity(repo: Path, path: Path) -> tuple:
+    # lstat every component below the canonical repository root. Reject
+    # junctions and other reparse points, even when they resolve in place.
+    ids = []
+    for directory in (repo, repo / ".babbage", path.parent, path):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or not info.st_ino
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"Unsafe task directory: {directory}")
+        ids.append((info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)))
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"Redirected task directory: {path}")
+    return tuple(ids)
+
+
+def _retry_empty_directory(repo: Path, path: Path, branch: str, sha: str, identity: tuple) -> None:
+    for delay in (0.1, 0.2, 0.4, 0.8, 1.0):
+        time.sleep(delay)
+        entries = _worktree_fields(repo)
+        fields = entries.split("\0")
+        if (not entries.startswith("worktree ") or not entries.endswith("\0\0")
+                or any(_worktree_entry(field, path) for field in fields)
+                or f"branch refs/heads/{branch}" in fields or branch_head(repo, branch) != sha):
+            raise ValueError(f"Unexpected Git state after worktree removal: {path}")
+        if (_directory_identity(repo, path) != identity or any(path.iterdir())
+                or _directory_identity(repo, path) != identity):
+            raise ValueError(f"Changed or nonempty task directory: {path}")
+        try:
+            path.rmdir()
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+    raise ValueError(f"Task directory still busy after Git exit 255: {path}")
+
+
 def remove_read_only_worktree(repo_root: Path, path: Path, branch: str, expected_sha: str) -> None:
+    if path != repo_root.resolve() / ".babbage" / "worktrees" / path.name or path.resolve() != path or path.is_symlink():
+        raise ValueError(f"Invalid task path: {path}")
     if branch != f"babbage/{path.name}":
         raise ValueError(f"Invalid task branch: {branch}")
-    entries = git(repo_root, "worktree", "list", "--porcelain", "-z")
+    entries = _worktree_fields(repo_root)
     records = [record.split("\0") for record in entries.strip("\0").split("\0\0")]
     branch_ref = f"refs/heads/{branch}"
     if branch_head(repo_root, branch) not in {None, expected_sha}:
         raise ValueError(f"Task branch has moved: {branch}")
     for record in records:
-        if f"worktree {path}" in record:
+        if _worktree_entry(record[0], path):
             if f"branch {branch_ref}" not in record or f"HEAD {expected_sha}" not in record:
                 raise ValueError(f"Task worktree has moved: {path}")
+            identity = None
             if path.exists():
+                if _WINDOWS:
+                    identity = _directory_identity(repo_root, path)
                 clean, _ = is_working_tree_clean(path, include_ignored=True)
                 if not clean:
                     raise ValueError(f"Task worktree contains changes: {path}")
-            git(repo_root, "worktree", "remove", str(path))
+            if identity is not None:
+                if (branch_head(repo_root, branch) != expected_sha or get_head_sha(path) != expected_sha
+                        or current_branch(path) != branch or _directory_identity(repo_root, path) != identity):
+                    raise ValueError(f"Changed task worktree: {path}")
+            try:
+                git(repo_root, "worktree", "remove", str(path))
+            except subprocess.CalledProcessError as exc:
+                if identity is None or exc.returncode != 255:
+                    raise
+                _retry_empty_directory(repo_root, path, branch, expected_sha, identity)
+                print(f"Recovered Git exit 255 for empty task directory: {path}", file=sys.stderr)
             break
     else:
         if path.exists():
             raise ValueError(f"Task worktree is no longer registered: {path}")
 
     if branch_head(repo_root, branch) is not None:
-        entries = git(repo_root, "worktree", "list", "--porcelain", "-z")
+        entries = _worktree_fields(repo_root)
         if f"branch {branch_ref}" in entries.split("\0"):
             raise ValueError(f"Task branch is checked out: {branch}")
         git(repo_root, "update-ref", "--no-deref", "-d", branch_ref, expected_sha)
@@ -233,6 +309,21 @@ def remote_branch_head(repo_root: Path, branch_name: str, remote_name: str = "or
     if len(rows) == 1 and rows[0].endswith(f"\t{ref}"):
         return rows[0].split("\t", 1)[0]
     return None
+
+
+def require_published_base(repo_root: Path, base_sha: str, base_branch: str, remote_name: str = "origin") -> None:
+    """A PR may only add the reviewed base_sha..head range to the remote base branch."""
+    tip = remote_branch_head(repo_root, base_branch, remote_name)
+    if tip and tip != base_sha:
+        try:
+            git(repo_root, "cat-file", "-e", f"{tip}^{{commit}}")
+        except subprocess.CalledProcessError:
+            git(repo_root, "fetch", "--quiet", "--no-tags", remote_name, f"refs/heads/{base_branch}")
+    if not tip or not is_ancestor(repo_root, base_sha, tip):
+        raise ValueError(
+            f"Task base {base_sha} is not on {remote_name}/{base_branch}: publishing would include "
+            "local commits (such as Lite) that this PR did not review"
+        )
 
 
 def get_diff_text(worktree_path: Path, base_sha: str, head_sha: str, max_chars: int = 30000) -> str:

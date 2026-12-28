@@ -1315,6 +1315,9 @@ def test_cleanup_pending_blocks_dependents_and_collisions(repo, monkeypatch):
     ]
 
 
+LITE_TESTS = ["python3 src/a.py"]
+
+
 def lite_launch(repo, thread, *, succeeds=True):
     launch = cli(repo, "next", TASK_ID)
     assert launch["action"] == "LAUNCH_WORKER_THREAD"
@@ -1367,6 +1370,10 @@ def test_lite_target_rework_accept_and_local_approval(repo, tmp_path, monkeypatc
     second = lite_launch(repo, "worker-two")
     assert second["client_request_id"] != first["client_request_id"]
     assert "Check value and tests" in Path(second["prompt_path"]).read_text()
+    git(wt, "commit", "--allow-empty", "-m", "No change")
+    handoff(repo, "worker", head_sha=git(wt, "rev-parse", "HEAD"), summary="noop", changed_files=["src/a.py"])
+    assert "changes files" in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]
+    second = lite_launch(repo, "worker-three")
     (wt / "src/a.py").write_text("value = 3\n")
     git(wt, "commit", "-am", "Fix value")
     final = git(wt, "rev-parse", "HEAD")
@@ -1389,7 +1396,7 @@ def test_lite_target_rework_accept_and_local_approval(repo, tmp_path, monkeypatc
 
 
 def test_lite_reject_limit_and_worker_guards(repo):
-    wt = dispatch(repo, review_mode="lite", verifier_model="", max_retries=1)
+    wt = dispatch(repo, review_mode="lite", verifier_model="", max_retries=1, test_commands=LITE_TESTS)
     lite_launch(repo, "first")
     worker_commit(repo, wt, outside_scope=True)
     assert "Scope Guard" in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]
@@ -1419,7 +1426,91 @@ def test_dual_cannot_use_tower(repo):
     ({"test_commands": ["python3 -c 'exit(1)'"]}, "Test command"),
 ])
 def test_lite_worker_evidence_required(repo, options, reason):
-    wt = dispatch(repo, review_mode="lite", verifier_model="", **options)
+    wt = dispatch(repo, review_mode="lite", verifier_model="", **{"test_commands": LITE_TESTS, **options})
     lite_launch(repo, "first")
     worker_commit(repo, wt)
     assert reason in cli(repo, "gate-worker", TASK_ID, succeeds=False)["error"]
+
+
+@pytest.mark.parametrize("lite_first", [True, False])
+def test_pr_publication_requires_published_base(repo, tmp_path, monkeypatch, lite_first):
+    sys.path.insert(0, str(PROJECT / "scripts"))
+    import ctl
+
+    url = "https://github.com/example/publish.git"
+    bare = tmp_path / "bare.git"
+    git(repo, "init", "--bare", str(bare))
+    git(repo, "remote", "add", "origin", url)
+    git(repo, "config", f"url.{bare}.insteadOf", url)
+    git(repo, "push", "origin", "main")
+    published = git(repo, "rev-parse", "HEAD")
+    if lite_first:
+        wt = dispatch(repo, review_mode="lite", verifier_model="", test_commands=LITE_TESTS)
+        lite_launch(repo, "lite-worker")
+        lite_sha = worker_commit(repo, wt)
+        cli(repo, "gate-worker", TASK_ID)
+        cli(repo, "next", TASK_ID)
+        tower(repo, lite_sha, "accept")
+        cli(repo, "approve", TASK_ID, "--sha", lite_sha)
+
+    submit(repo, task_id="next-pr", delivery_mode="pr", review_mode="dual",
+           verifier_models=["mock-b-v", "mock-c-v"], allowed_paths=["docs/*"])
+    wt = Path(cli(repo, "preflight", "next-pr")["worktree_path"])
+    (wt / "docs").mkdir()
+    (wt / "docs/x.md").write_text("x\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-m", "Normal change")
+    head = git(wt, "rev-parse", "HEAD")
+    report = {"schema_version": "1.0", "task_id": "next-pr"}
+    inbox = repo / ".babbage/inbox"
+    (inbox / "next-pr_worker.json").write_text(json.dumps(
+        {**report, "head_sha": head, "summary": "s", "changed_files": ["docs/x.md"]}))
+    cli(repo, "gate-worker", "next-pr")
+    cli(repo, "next", "next-pr")
+    for slot in (1, 2):
+        (inbox / f"next-pr_verifier_{slot}.json").write_text(json.dumps(
+            {**report, "reviewed_sha": head, "decision": "APPROVE", "summary": "ok", "slot": slot}))
+        cli(repo, "gate-verifier", "next-pr", "--slot", str(slot))
+
+    cfg = ctl.forge.ForgeConfig("github", "github.com", "example", "publish", "https://api.github.com")
+    monkeypatch.setattr(ctl.forge, "detect_forge", lambda *a, **k: cfg)
+    monkeypatch.setattr(ctl.forge, "verify_push_destination", lambda *a: None)
+    monkeypatch.setattr(ctl.forge, "find_publication", lambda *a: None)
+
+    def stop_after_push(*args, **kwargs):
+        raise ValueError("stop after push")
+
+    monkeypatch.setattr(ctl.forge, "create_pr", stop_after_push)
+    create = ctl.parse_args(["--repo", str(repo), "forge", "create-pr", "next-pr"])
+    with pytest.raises(ValueError, match="did not review" if lite_first else "stop after push"):
+        ctl.run(create)
+    refs = git(bare, "for-each-ref", "--format=%(refname)").split()
+    assert ("refs/heads/babbage/next-pr" in refs) is (not lite_first)
+    assert git(bare, "rev-parse", "main") == published
+
+
+def test_lite_requires_tests_and_names_missing_target(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "babbage").mkdir()
+    (tmp_path / "babbage/routing.json").write_text(json.dumps(
+        {"slots": {"Code: Backend": [{"instance_id": "codex", "model": "mock-a-pinned"}]}}))
+    path = repo / ".babbage/inbox/lite.json"
+    ticket = dict(task_id=TASK_ID, title="Lite", description="d", allowed_paths=["src/*.py"])
+    args = ("submit", "--ticket", str(path), "--review-mode", "lite")
+    path.write_text(json.dumps(ticket))
+    assert "test command" in cli(repo, *args, succeeds=False)["error"]
+    path.write_text(json.dumps({**ticket, "test_commands": LITE_TESTS}))
+    error = cli(repo, *args, "--worker-target", "codex/missing", succeeds=False)["error"]
+    assert "codex/missing is not configured" in error
+
+
+def test_lite_reject_works_on_dirty_tree_and_reaches_retro(repo):
+    wt = dispatch(repo, review_mode="lite", verifier_model="", test_commands=LITE_TESTS)
+    lite_launch(repo, "first")
+    sha = worker_commit(repo, wt)
+    cli(repo, "gate-worker", TASK_ID)
+    cli(repo, "next", TASK_ID)
+    (wt / ".coverage").write_text("artifact")
+    tower(repo, sha, "accept", succeeds=False)
+    assert tower(repo, sha, "reject")["state"] == "DISPATCHED"
+    assert cli(repo, "retro")["model_stats"]["tower"]["rejected"] == 1
