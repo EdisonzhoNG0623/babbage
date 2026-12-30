@@ -1167,7 +1167,7 @@ def test_install_gen2_links_extra_skill_dirs(tmp_path):
         "BABBAGE_GEN2_EXTRA_SKILL_DIRS": str(extra),
     }
     subprocess.run([str(PROJECT / "scripts/install-gen2.sh")], env=env, check=True, capture_output=True)
-    for name in ("babbage-gen2", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
+    for name in ("babbage-gen2", "babbage-gen2-lite", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
         assert (dest / name / "SKILL.md").is_file()
         assert (skills / name).is_symlink() and os.readlink(skills / name) == str(dest / name)
         assert (extra / name).is_symlink() and os.readlink(extra / name) == str(skills / name)
@@ -1203,7 +1203,7 @@ def test_install_gen2_links_kiro_skill_dir(tmp_path):
     hub = home / ".agents/skills"
     for _ in range(2):
         subprocess.run([str(PROJECT / "scripts/install-gen2.sh")], env=env, check=True, capture_output=True)
-    for name in ("babbage-gen2", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
+    for name in ("babbage-gen2", "babbage-gen2-lite", "babbage-gen2-setup", "babbage-gen2-tickets", "babbage-gen2-retro", "babbage-gen2-cleanup"):
         assert (hub / name).is_symlink() and os.readlink(hub / name) == str(dest / name)
         assert (kiro_skills / name).is_symlink() and os.readlink(kiro_skills / name) == str(hub / name)
         assert (kiro_skills / name / "SKILL.md").is_file()

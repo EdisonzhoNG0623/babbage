@@ -1,0 +1,5 @@
+interface:
+  display_name: "Babbage Gen2 Lite"
+  short_description: "One Worker, Tower review, local delivery only"
+policy:
+  allow_implicit_invocation: false

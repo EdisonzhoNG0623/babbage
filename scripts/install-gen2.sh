@@ -6,7 +6,7 @@ dest="${BABBAGE_GEN2_INSTALL_DIR:-$HOME/.agents/babbage-gen2}"
 skills_dir="${BABBAGE_GEN2_SKILLS_DIR:-$HOME/.agents/skills}"
 [[ "$dest" = /* ]] || dest="$PWD/$dest"
 [[ "$skills_dir" = /* ]] || skills_dir="$PWD/$skills_dir"
-skills=(babbage-gen2 babbage-gen2-setup babbage-gen2-tickets babbage-gen2-retro babbage-gen2-cleanup)
+skills=(babbage-gen2 babbage-gen2-lite babbage-gen2-setup babbage-gen2-tickets babbage-gen2-retro babbage-gen2-cleanup)
 extra=()
 
 mkdir -p "$skills_dir"
